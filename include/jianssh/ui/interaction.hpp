@@ -383,12 +383,12 @@ public:
             return {};
         }
 
-        // ImGui applies a discrete wheel jump before our child/table body runs;
+        // The viewport applies a discrete wheel jump before the list runs;
         // measure that delta relative to our last applied scroll position and
         // smoothly spring-glide to the accumulated target without double-scrolling.
-        const float imgui_delta = current_y - e.last_applied;
+        const float applied_delta = current_y - e.last_applied;
         if (hovered && wheel_delta != 0.f) {
-            const float step = std::abs(imgui_delta) > 0.25f ? imgui_delta : (-wheel_delta * step_px);
+            const float step = std::abs(applied_delta) > 0.25f ? applied_delta : (-wheel_delta * step_px);
             const float base = e.scroll.active() ? static_cast<float>(e.scroll.target()) : e.last_applied;
             const float raw_next = base + step;
             const float clamped = std::clamp(raw_next, 0.f, safe_max);
@@ -451,9 +451,15 @@ public:
             active_ = -1;
             return -1;
         }
-        if (now - last_ >= std::chrono::duration<double>(motion.loading_step)) {
-            last_ = now;
-            phase_ = (phase_ + 1) % 3;
+        const std::chrono::duration<double> interval(motion.loading_step);
+        if (last_ == MotionClock::time_point{}) last_ = now;
+        else if (now - last_ >= interval) {
+            // Advance by elapsed time, not by one dot per rendered frame. A
+            // busy or high-latency frame must not slow the indicator down.
+            const auto steps = static_cast<std::uint64_t>(
+                std::chrono::duration<double>(now - last_).count() / interval.count());
+            phase_ = static_cast<int>((phase_ + steps) % 3);
+            last_ += std::chrono::duration_cast<MotionClock::duration>(steps * interval);
         }
         active_ = phase_;
         return phase_;

@@ -1,30 +1,35 @@
 # 第三方静态库
 
 Linux 与 Windows x86_64 静态归档分别位于 `linux/`、`windows/`。
-依赖包括 ImGui、libvterm、SQLite、libssh2、mbedTLS（含 everest/p256m）、zlib 和 SDL2。
-对应平台头文件位于 `include/vendor/<平台>/`，ImGui 位于 `include/imgui/`。
+依赖包括 SOUI、libvterm、SQLite、libssh2、mbedTLS（含 everest/p256m）、zlib 和 SDL2。
+SOUI 头文件位于 `include/vendor/soui/`，其他头文件位于 `include/vendor/<平台>/`。
 各平台 `SHA256SUMS` 用于校验归档；第三方许可证保存在 `third_party/licenses/`。
-仅保留静态库、必要头文件和应用需要编译的后端，不需要保留依赖构建源码。
+日常构建直接使用这些静态归档和头文件。
 
-## ImGui
+## SOUI
 
-版本：Dear ImGui 1.91.9b-docking。
-许可证：MIT，见 `third_party/licenses/ImGui.txt`。
+使用 [SOUI 5.3.2.1](https://github.com/soui4/soui/tree/8c0458c5b6d99be0de97a1678425e01e3c5edde0)
+及其固定的 [SwinX](https://github.com/soui4/swinx/tree/3fd715568db06a391514888a47651322ba38798e) 子模块。
+许可证见 [`third_party/licenses/soui/`](../third_party/licenses/soui/)；SOUI 和 SwinX 的授权条款独立于 JianSSH 的 MIT 许可证。
 
 | 路径 | Zig 目标 |
 | --- | --- |
-| `linux/libimgui.a` | `x86_64-linux-gnu.2.35` |
-| `windows/libimgui.a` | `x86_64-windows-gnu` |
+| `linux/soui/` | `x86_64-linux-gnu.2.35` |
+| `windows/soui/` | `x86_64-windows-gnu` |
 
-由 Zig `0.17.0-dev.1683+5ceec001b`、`-std=c++11 -O2` 编译
-`imgui.cpp`、`imgui_draw.cpp`、`imgui_tables.cpp`、`imgui_widgets.cpp`。
-配套头文件与应用需要编译的 SDL/OpenGL 后端保存在 `include/imgui/`。
-生成静态库的上游实现源码、下载包和临时对象文件已删除。
-清理项目 `build/`、`.zig-cache/`、`zig-out/` 时应保留 `lib/` 和 `include/imgui/`。
+SOUI 使用项目固定的 Zig `0.17.0-dev.1683+5ceec001b` 和 CMake Release 构建，
+启用 `SOUI_ENABLE_CORE_LIB`、`SOUI_ENABLE_COM_LIB`；关闭演示、工具、游戏、HTTP、SVG 和 RichEdit 初始化。
+Linux 的 XCB、Xau、Xdmcp 和 UUID 静态库来自 Ubuntu 22.04（Jammy）开发包；
+其余 SOUI 归档来自上游 SOUI/SwinX 源码。JianSSH 通过 `tools/soui_link.sh` 列出的归档链接，
+不依赖旁置 SOUI `.so` 或 DLL。
 
-SHA256：
+使用 `bash tools/build_soui_deps.sh` 可从固定版本重建；构建暂存于 `deps/soui/`，
+脚本使用 `tools/soui-no-richedit.patch` 关闭本项目不使用的 RichEdit 服务，并用
+`tools/soui-direct2d.patch` 构建 Windows Direct2D 渲染库。
 
-```text
-7c5d4de950dd47794995d7a60b0ea7747003423670b735a2802021f6c6d6cfd2  linux/libimgui.a
-4912e17394ee448680ec1bd87c12b9c17fa7db7104448767af787a357eae02f8  windows/libimgui.a
+使用项目根目录中的 `lib/<平台>/SHA256SUMS` 检查归档：
+
+```bash
+(cd lib/linux && sha256sum -c SHA256SUMS)
+(cd lib/windows && sha256sum -c SHA256SUMS)
 ```

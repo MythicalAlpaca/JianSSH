@@ -2,9 +2,9 @@
 
 [简体中文](README.md) | **English**
 
-A lightweight SSH desktop client built with C++20, Zig, Dear ImGui, SDL2, libssh2, mbedTLS, libvterm, and SQLite.
+A lightweight SSH desktop client built with C++20, Zig, SOUI, SDL2, libssh2, mbedTLS, libvterm, and SQLite.
 
-> **Project status: Desktop release.** Both Linux x86_64 and Windows x86_64 have been validated on real hardware. On Windows the credential vault, SSH Agent, local chmod, and system-theme detection remain unavailable or limited; see Platform support and Security model below. Features and data formats are stable for this release and may continue to evolve.
+> **Project status: Desktop release.** On Windows the credential vault, SSH Agent, local chmod, and system-theme detection remain unavailable or limited; see Platform support and Security model below. Features and data formats are stable for this release and may continue to evolve.
 
 ## Features
 
@@ -55,7 +55,7 @@ A lightweight SSH desktop client built with C++20, Zig, Dear ImGui, SDL2, libssh
 ### Interface
 
 - Embedded CJK and proportional UI fonts with a macOS-style neutral material, system-blue accent, and rounded controls; system, dark, and light modes.
-- Time-bounded transitions for entry, hover, selection, modal and page changes. Page changes use a quick-out, slow-in two-phase ease. Power saving is enabled by default and rendering is on demand while idle.
+- Time-bounded transitions for entry, hover, selection, modal and page changes. Page changes use a quick-out, slow-in two-phase ease.
 - Supports `--reduced-motion` and an in-app "reduce motion" setting.
 - Active sessions use a compact layout that prioritizes the terminal and SFTP panes. In narrow windows, open device navigation from the session bar. The SFTP transfer queue starts collapsed.
 
@@ -63,8 +63,8 @@ A lightweight SSH desktop client built with C++20, Zig, Dear ImGui, SDL2, libssh
 
 | Target | Build | Runtime validation | Notes |
 | --- | --- | --- | --- |
-| Linux x86_64 | ✅ | ✅ Validated on hardware | Primary target; requires glibc ≥ 2.35 and X11/Wayland + OpenGL3 |
-| Windows x86_64 | ✅ | ✅ Validated on hardware | GUI subsystem, single EXE; vault, SSH Agent, chmod, and system-theme detection are unavailable or limited |
+| Linux x86_64 | ✅ | X11 desktop smoke test | Requires glibc ≥ 2.35; SOUI GDI/Cairo, with XWayland on Wayland sessions |
+| Windows x86_64 | ✅ | Wine desktop smoke test | SOUI Direct2D/DirectWrite; GUI subsystem, single EXE; vault, SSH Agent, chmod, and system-theme detection are unavailable or limited |
 
 The Windows target uses prebuilt static archives from the dependency root and never downloads dependencies implicitly; a missing archive fails the build with a clear error. Apart from the UCRT and system DLLs, it does not require `SDL2.dll`.
 
@@ -79,7 +79,7 @@ The Windows target uses prebuilt static archives from the dependency root and ne
 
 ### Prepare dependencies
 
-Static archives are bundled in `lib/linux/` and `lib/windows/`, with matching headers in `include/vendor/<platform>/`. ImGui headers and required SDL/OpenGL backends live in `include/imgui/`. Normal application builds do not need dependency sources. To rebuild dependencies using the temporary `deps/` staging directory:
+Static archives are bundled in `lib/linux/` and `lib/windows/`, with SOUI archives in each platform’s `soui/` directory. SOUI headers live in `include/vendor/soui/`; other dependency headers live in `include/vendor/<platform>/`. Normal application builds do not need dependency sources. To rebuild dependencies using the temporary `deps/` staging directory:
 
 ```bash
 python3 tools/fetch_deps.py
@@ -107,7 +107,7 @@ Both scripts verify source SHA256 checksums and build only inside the dedicated 
 
 The default build requires both Linux and Windows static dependencies and stops on the first failure. `./build.sh all` is equivalent to the default; additional Zig build options may follow the target argument. Only the two x86_64 desktop targets above are currently supported; macOS is not included.
 
-The final link uses explicit static archives only. At runtime the application still depends on the system glibc, X11/Wayland, and OpenGL drivers. Fonts and icons are embedded at build time, so no sidecar resources are needed at runtime.
+Default builds strip debug symbols from the executable. The link uses bundled static archives; Linux still uses system glibc and display libraries, and Windows uses the system Direct2D and DirectWrite libraries. Fonts and icons are embedded in the binary.
 
 ### Build version
 
@@ -133,7 +133,7 @@ JianSSH [--smoke-ms milliseconds] [--screenshot file.bmp] [--metrics file]
 | `--data-dir directory` | Use `jianssh.db` inside the given directory (the vault lives there too) |
 | `--smoke-ms N` | Exit automatically after N milliseconds, range `0..3600000` |
 | `--screenshot file.bmp` | Save a BMP screenshot before the smoke run exits; requires `--smoke-ms` |
-| `--metrics file` | On exit, write a JSON summary with frame count, wait count, elapsed time, and theme |
+| `--metrics file` | On exit, write a JSON summary with the renderer, frame count, startup-to-first-frame time (`startup_ms`), frame timings, and theme |
 
 ### Environment variables
 
@@ -171,11 +171,11 @@ Saving serial devices upgrades the database schema to version 3 while preserving
 │   ├── metrics/              # Remote sample parsing
 │   └── util/                 # Zig/C++ crypto bridge
 ├── src/
-│   ├── main.cpp              # SDL/ImGui startup, render loop, and CLI parsing
+│   ├── main.cpp              # SDL/SOUI startup, render loop, and CLI parsing
 │   ├── app/                  # Worker and controller implementations
 │   ├── net/                  # Non-blocking libssh2 session implementation
 │   ├── store/                # SQLite storage implementation
-│   ├── ui/                   # ImGui interface implementation
+│   ├── ui/                   # Workspace layout, controls, and SOUI canvas
 │   ├── metrics/              # Sampling script and parser
 │   └── zig/crypto.zig        # Argon2id, XChaCha20-Poly1305, secure wipe
 ├── assets/                   # Icons, fonts, and font licenses
@@ -189,12 +189,12 @@ Saving serial devices upgrades the database schema to version 3 while preserving
 
 ## Architecture
 
-- The **UI main thread** handles SDL events, ImGui rendering, and model snapshots only. It never performs file, SQLite, or network I/O directly.
+- The **UI main thread** handles SDL events, SOUI rendering, and model snapshots. Host, credential, and network I/O use their respective workers.
 - **HostService** owns a single thread for SQLite access. The UI submits commands through a bounded queue and polls immutable snapshots.
 - **CredentialService** initializes the local key and runs encryption/decryption and secret I/O on a dedicated worker; process secrets are wiped at shutdown.
 - **SshSession** drives libssh2 on a dedicated I/O owner thread. Input, output, and event queues are bounded and apply backpressure when full.
 - **LocalFiles** and **Collector** handle local file operations and remote sample parsing off the UI thread.
-- **On-demand rendering** lowers the frame rate or waits for events when there is no animation or new input. The font atlas is rasterized on a background thread while the window and GL context are created; the CPU bitmap is released after the first GPU upload.
+- **Rendering** follows the display refresh cadence while the window is visible and pauses while hidden or minimized. SOUI draws the workspace; SDL handles the window and input methods.
 
 ## Security model and boundaries
 
@@ -203,7 +203,7 @@ Saving serial devices upgrades the database schema to version 3 while preserving
 - Select visible terminal text by dragging and use the right-click menu to copy or paste. Ctrl+Shift+C copies, and Ctrl+Shift+V or Shift+Insert pastes (confirmation required). Ctrl+C still sends an interrupt. Search, full scrollback browsing, and comprehensive compatibility regression are still missing; vim, tmux, and IME behavior require continued validation.
 - SFTP pause/resume applies to the current connection only. No resume record is persisted across reconnects or application restarts.
 - Remote monitoring supports Linux targets only. macOS/Windows targets, multi-hop bastions, proxies, and port forwarding are not implemented.
-- Windows artifacts have been validated on real hardware. The vault, SSH Agent, and local chmod are unavailable on that target, and system-theme detection is unavailable (System mode falls back to dark).
+- The Windows vault, SSH Agent, local chmod, and system-theme detection are unavailable (System mode falls back to dark).
 - There is no auto-update, telemetry, or cloud sync. All host profiles and credentials stay on the local machine.
 
 ## Contributing
@@ -220,13 +220,13 @@ Saving serial devices upgrades the database schema to version 3 while preserving
 | mbedTLS | 3.6.4 | Apache-2.0 | [third_party/licenses/mbedTLS.txt](third_party/licenses/mbedTLS.txt) |
 | zlib | 1.3.1 | zlib | [third_party/licenses/zlib.txt](third_party/licenses/zlib.txt) |
 | SDL2 | 2.30.12 | zlib | [third_party/licenses/SDL2.txt](third_party/licenses/SDL2.txt) |
-| Dear ImGui | 1.91.9b-docking | MIT | [third_party/licenses/ImGui.txt](third_party/licenses/ImGui.txt) |
+| SOUI | 5.3.2.1 | SOUI 3+ License | [SOUI and related dependency licenses](third_party/licenses/soui/) |
 | libvterm | 0.3.3 | MIT | [third_party/licenses/libvterm.txt](third_party/licenses/libvterm.txt) |
 | SQLite | 3.47.2 | Public Domain | [sqlite.org/copyright.html](https://sqlite.org/copyright.html) |
 | DejaVu Sans / DejaVu Sans Mono | — | Bitstream Vera / Public Domain | [assets/fonts/DejaVu-COPYRIGHT](assets/fonts/DejaVu-COPYRIGHT) |
 | Droid Sans Fallback | — | Apache-2.0 | [assets/fonts/Droid-COPYRIGHT](assets/fonts/Droid-COPYRIGHT) |
 
-Runtime system X11/Wayland/OpenGL libraries are not distributed with this project. See [NOTICE](NOTICE) for the complete attribution and redistribution notes.
+See [NOTICE](NOTICE) for attribution and redistribution terms. SOUI and SwinX have separate licenses.
 
 ## License and citation
 
@@ -240,7 +240,7 @@ If you cite this project in a paper, report, or derivative work:
   author       = {{JianSSH contributors}},
   year         = {2026},
   version      = {1.0.0},
-  note         = {C++20, Zig, Dear ImGui, SDL2, libssh2, libvterm, SQLite}
+  note         = {C++20, Zig, SOUI, SDL2, libssh2, libvterm, SQLite}
 }
 ```
 

@@ -10,7 +10,6 @@
 #include <string_view>
 #include <vector>
 
-struct ImFont;
 namespace jianssh::app {
 class Terminal;
 enum class AuthMethod { Password, Key, Agent };
@@ -94,7 +93,7 @@ struct MetricsView {
 // Appearance preference. System follows the desktop light/dark setting and
 // is re-evaluated while the application is running.
 enum class ThemeMode : int { System = 0, Dark = 1, Light = 2 };
-struct WorkspaceSettings { bool reduced_motion = false, power_saving = true; ThemeMode theme = ThemeMode::System; };
+struct WorkspaceSettings { bool reduced_motion = false; ThemeMode theme = ThemeMode::System; };
 struct WorkspaceModel {
     std::vector<store::Host> hosts;
     std::vector<SessionView> sessions;
@@ -151,11 +150,12 @@ struct WorkspaceCallbacks {
 };
 }
 namespace jianssh::ui {
-struct WorkspaceFonts { ImFont* regular = nullptr; ImFont* heading = nullptr; ImFont* mono = nullptr; };
+struct Font;
+struct WorkspaceFonts { const Font* regular = nullptr; const Font* heading = nullptr; const Font* mono = nullptr; };
 // Framebuffer clear colour matching the active theme, in linear 0..1 floats.
 struct Rgba { float r = 0.f, g = 0.f, b = 0.f, a = 1.f; };
 // Owns only transient presentation state; model and terminal remain facade-owned.
-// draw runs on the ImGui/main thread. Terminal write callbacks must already be
+// draw runs on the UI thread. Terminal write callbacks must already be
 // installed by the facade; input is encoded by Terminal, never sent twice.
 class Workspace {
 public:
@@ -165,8 +165,7 @@ public:
     Workspace(const Workspace&) = delete;
     Workspace& operator=(const Workspace&) = delete;
     void draw(const app::WorkspaceModel&, const app::WorkspaceCallbacks&, WorkspaceFonts = {});
-    [[nodiscard]] bool animation_active() const noexcept;
-    // Previous frame's terminal input state, used before ImGui::NewFrame().
+    // Previous frame's terminal input state, used by the desktop event loop.
     [[nodiscard]] bool terminal_input_active() const noexcept;
     // Background of the current theme; the host clears the framebuffer with it
     // so no colour seam can appear at the window edge.

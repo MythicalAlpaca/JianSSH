@@ -1,7 +1,9 @@
 // Linux controller integration test; run through test_session_recovery.py.
 #include "jianssh/app/workspace_controller.hpp"
 #include "jianssh/app/terminal.hpp"
-#include "imgui_internal.h"
+#include "jianssh/ui/layout.hpp"
+#include "jianssh/ui/surface.hpp"
+#include <SDL.h>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -10,47 +12,76 @@
 using namespace std::chrono_literals;
 namespace app = jianssh::app;
 
-// Deliver real mouse events through ImGui, without opening an SDL window.
+// Deliver the same SDL events as the desktop loop to an off-screen SOUI canvas.
 enum class Target { Footer, FirstTab, HostName, HostAddress };
-static std::uint64_t double_click(app::WorkspaceController& controller, Target target) {
-    ImGui::CreateContext();
-    struct Cleanup { ~Cleanup() { ImGui::DestroyContext(); } } cleanup;
-    auto& io = ImGui::GetIO();
-    io.DisplaySize = {1100, 700}; io.DeltaTime = 1.f/60; io.IniFilename = nullptr;
-    unsigned char* pixels; int w, h;
-    io.Fonts->GetTexDataAsAlpha8(&pixels, &w, &h);
+static std::uint64_t double_click(app::WorkspaceController& controller, jianssh::ui::Surface& surface, Target target) {
+    constexpr int width = 1100, height = 700;
     jianssh::ui::Workspace workspace;
     auto callbacks = controller.callbacks();
+    const auto previous_settings = controller.model().settings;
+    auto settings = previous_settings;
+    settings.reduced_motion = true;
+    callbacks.setting(settings);
     std::uint64_t copy = 0;
     int calls = 0;
     callbacks.duplicate = [&](std::uint64_t id) { ++calls; return copy = controller.callbacks().duplicate(id); };
     callbacks.open_host = [&](std::int64_t id) { ++calls; return copy = controller.callbacks().open_host(id); };
-    auto frame = [&] { controller.tick(); ImGui::NewFrame(); workspace.draw(controller.model(), callbacks); ImGui::Render(); };
-    auto click = [&] { io.AddMouseButtonEvent(0, true); frame(); io.AddMouseButtonEvent(0, false); frame(); };
+    auto frame = [&] {
+        controller.tick();
+        surface.begin(width, height, !workspace.terminal_input_active());
+        workspace.draw(controller.model(), callbacks);
+        surface.present(nullptr);
+    };
     for (int i = 0; i < 4; ++i) frame();
-    if (target == Target::Footer) io.AddMousePosEvent(60, io.DisplaySize.y - 26);
-    else {
+    const auto& layout = jianssh::ui::layout;
+    int x = 60, y = height - static_cast<int>(layout.session_padding + layout.status_bar_height / 2);
+    if (target != Target::Footer) {
         const bool tab = target == Target::FirstTab;
-        ImGuiWindow* rail = nullptr;
-        for (auto* w : ImGui::GetCurrentContext()->Windows)
-            if (w->Active && std::string_view(w->Name).find(tab ? "/会话标签_" : "/设备滚动列表_") != std::string_view::npos) rail = w;
-        if (!rail) throw std::runtime_error("click target not found");
-        io.AddMousePosEvent(rail->WorkRect.Min.x + (tab ? 35 : 60),
-            rail->WorkRect.Min.y + (target == Target::HostAddress ? 37 : 16));
+        if (tab) {
+            // Exercise the leading tab without relying on an earlier test's
+            // scroll-to-reveal position for a newly created session.
+            const auto bounds = surface.panel_bounds("会话标签");
+            SDL_Event move{};
+            move.type = SDL_MOUSEMOTION;
+            move.motion.x = static_cast<int>(bounds[0] + 10);
+            move.motion.y = static_cast<int>(bounds[1] + 10);
+            surface.event(move); frame();
+            SDL_Event wheel{};
+            wheel.type = SDL_MOUSEWHEEL;
+            wheel.wheel.preciseY = 100;
+            surface.event(wheel); frame();
+        }
+        const auto bounds = surface.panel_bounds(tab ? "会话标签" : "设备滚动列表");
+        if (bounds[2] <= bounds[0] || bounds[3] <= bounds[1]) throw std::runtime_error("click target not found");
+        x = static_cast<int>(bounds[0] + (tab ? 35 : 60));
+        const float row_offset = tab ? layout.tab_height / 2 :
+            (target == Target::HostAddress ? layout.device_row_address_dy : layout.device_row_title_dy) + 8.f;
+        y = static_cast<int>(bounds[1] + row_offset);
     }
-    frame();
-    click(); if (calls) throw std::runtime_error("single click duplicated a session");
-    click(); if (calls != 1) {
-        auto* w = ImGui::GetCurrentContext()->HoveredWindow;
-        std::cerr << "target=" << static_cast<int>(target) << " clicks=" << calls << " mouse=" << io.MousePos.x << "," << io.MousePos.y << " window=" << (w?w->Name: "none") << "\n";
+    auto click = [&](unsigned count) {
+        SDL_Event event{};
+        event.button.type = SDL_MOUSEBUTTONDOWN;
+        event.button.button = SDL_BUTTON_LEFT;
+        event.button.clicks = count;
+        event.button.x = x;
+        event.button.y = y;
+        surface.event(event); frame();
+        event.button.type = SDL_MOUSEBUTTONUP;
+        surface.event(event); frame();
+    };
+    click(1); if (calls) throw std::runtime_error("single click duplicated a session");
+    click(2); if (calls != 1) {
+        std::cerr << "target=" << static_cast<int>(target) << " clicks=" << calls << " mouse=" << x << "," << y << '\n';
         throw std::runtime_error("double click did not dispatch exactly once");
     }
+    callbacks.setting(previous_settings);
     return copy;
 }
 
 int main(int argc, char** argv) try {
     if (argc != 3) throw std::runtime_error("expected loopback port and temporary data directory");
     app::WorkspaceController controller(std::filesystem::path(argv[2]) / "jianssh.db");
+    jianssh::ui::Surface surface;
     const auto& cb = controller.callbacks();
     const auto& model = controller.model();
     auto wait = [&](auto predicate, const char* message) {
@@ -90,7 +121,7 @@ int main(int argc, char** argv) try {
     cb.answer_password(original, second, "fixture-ok");
     wait([&] { return session(original).connected; }, "corrected password did not open a shell");
 
-    const auto copy = double_click(controller, Target::Footer);
+    const auto copy = double_click(controller, surface, Target::Footer);
     if (!copy || copy == original) throw std::runtime_error("no independent session");
     wait([&] { return model.sessions.size() == 2; }, "missing new tab");
     cb.answer_password(copy, prompt(copy), "fixture-ok");
@@ -130,7 +161,7 @@ int main(int argc, char** argv) try {
     wait([&] { return model.sessions.size() == 6 && session(auto_copy).connected; }, "remembered session required a new password");
     for (auto target : {Target::HostName, Target::HostAddress, Target::FirstTab}) {
         const auto count = model.sessions.size();
-        const auto id = double_click(controller, target);
+        const auto id = double_click(controller, surface, target);
         if (!id) throw std::runtime_error("name/address did not create a session");
         wait([&] { return model.sessions.size() == count + 1; }, "double-click did not add one tab");
         // First tab is the transient 'recover' connection (not the active/last
@@ -144,7 +175,7 @@ int main(int argc, char** argv) try {
     cb.save_connection_settings(host_id, app::RememberPolicy::Never);
     for (const auto& s : model.sessions) cb.disconnect(s.id);
     wait([&] { return model.sessions.empty(); }, "did not return to the homepage");
-    const auto home_id = double_click(controller, Target::HostAddress);
+    const auto home_id = double_click(controller, surface, Target::HostAddress);
     if (!home_id) throw std::runtime_error("homepage double click did not open the device");
     cb.answer_password(home_id, prompt(home_id), "fixture-ok");
     wait([&] { return session(home_id).connected; }, "homepage shortcut did not connect");

@@ -14,6 +14,6 @@ allowed={'libc.so.6','libm.so.6','libpthread.so.0','libdl.so.2','librt.so.1','ld
 assert not set(needed)-allowed, f'Unexpected shared dependencies: {needed}'
 assert '(RPATH)' not in dynamic and '(RUNPATH)' not in dynamic
 print('ELF explicit static application libraries; system NEEDED:', ', '.join(needed))
-print('NOTE: runtime SDL dlopen graph is not covered by ELF NEEDED. X11/Wayland/GL must be tested separately.')
+print('NOTE: runtime SDL display libraries are not listed in ELF NEEDED.')
 PY
 "$binary" --version

@@ -24,6 +24,7 @@ for platform, core, sdl in [
     for name in ('vterm', 'sqlite3', 'ssh2', 'mbedtls', 'mbedx509', 'mbedcrypto', 'everest', 'p256m', 'z', 'SDL2'):
         if not (libraries / f'lib{name}.a').is_file():
             raise SystemExit(f'Missing archive: {platform}/lib{name}.a')
-    manifest = ''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in sorted(libraries.glob('*.a')))
+    archives = sorted([*libraries.glob('*.a'), *(libraries / 'soui').glob('*.a')])
+    manifest = ''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(libraries)}\n' for p in archives)
     (libraries / 'SHA256SUMS').write_text(manifest)
     print(f'Imported {platform}: {libraries}, {headers}')

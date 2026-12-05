@@ -1,0 +1,49 @@
+diff --git a/SOUI/CMakeLists.txt b/SOUI/CMakeLists.txt
+--- a/SOUI/CMakeLists.txt
++++ b/SOUI/CMakeLists.txt
+@@ -55,7 +55,11 @@ if (NOT SOUI_ENABLE_CORE_LIB)
+ else()
+     add_library(soui4 STATIC ${source})
+ endif()
+-target_precompile_headers(soui4 PRIVATE "include/souistd.h")
++if (CMAKE_DISABLE_PRECOMPILE_HEADERS AND NOT MSVC)
++    target_compile_options(soui4 PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/include/souistd.h")
++else()
++    target_precompile_headers(soui4 PRIVATE "include/souistd.h")
++endif()
+ 
+ if(IS_OHOS)
+     target_include_directories(soui4 PRIVATE ${PROJECT_SOURCE_DIR}/swinx/include)
+@@ -94,10 +98,13 @@ else()
+     add_dependencies(soui4 swinx)
+     target_link_libraries(soui4 PUBLIC swinx)
+ endif()
+-if (SOUI_ENABLE_CORE_LIB AND SOUI_BUILD_RICHEDIT)
++if (SOUI_ENABLE_CORE_LIB AND SOUI_BUILD_RICHEDIT AND NOT SOUI_DISABLE_RICHEDIT)
+     target_compile_definitions(soui4 PRIVATE INIT_RICHEDIT)
+     target_link_libraries(soui4 PUBLIC msftedit)
+ endif()
++if (SOUI_DISABLE_RICHEDIT)
++    target_compile_definitions(soui4 PRIVATE SOUI_DISABLE_RICHEDIT)
++endif()
+ 
+ target_include_directories(soui4
+   INTERFACE
+diff --git a/SOUI/src/control/SRichEdit.cpp b/SOUI/src/control/SRichEdit.cpp
+--- a/SOUI/src/control/SRichEdit.cpp
++++ b/SOUI/src/control/SRichEdit.cpp
+@@ -83,9 +83,12 @@ class STextServiceHelper {
+ };
+ 
+ STextServiceHelper::STextServiceHelper()
+-    : m_funCreateTextServices(NULL)
++    : m_rich20(NULL)
++    , m_funCreateTextServices(NULL)
+ {
+-#ifdef INIT_RICHEDIT
++#if defined(SOUI_DISABLE_RICHEDIT)
++    return;
++#elif defined(INIT_RICHEDIT)
+     m_rich20 = NULL;
+     ::InitRichedit(GetModuleHandle(NULL));
+     m_funCreateTextServices = ::CreateTextServices;

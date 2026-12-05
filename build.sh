@@ -18,6 +18,11 @@ case "${1:-}" in
     shift
     exec env -u JIANSSH_PLATFORM zig build windows "$@"
     ;;
+  deps-check)
+    shift
+    env -u JIANSSH_PLATFORM zig build deps-check "$@"
+    exec env JIANSSH_PLATFORM=windows zig build deps-check "$@"
+    ;;
   *)
     # Preserve existing Zig build steps and flags (run, deps-check, etc.).
     exec zig build "$@"

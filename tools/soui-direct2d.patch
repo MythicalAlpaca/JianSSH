@@ -1,0 +1,618 @@
+diff --git a/components/render-d2d/render-d2d.cpp b/components/render-d2d/render-d2d.cpp
+index 86daa4e..0f0cd3f 100644
+--- a/components/render-d2d/render-d2d.cpp
++++ b/components/render-d2d/render-d2d.cpp
+@@ -144,7 +144,6 @@ static D2D1_POINT_2F toPointF(POINT pt)
+ 
+ SRenderFactory_D2D::SRenderFactory_D2D()
+ {
+-    CoInitialize(NULL);
+     Init();
+ }
+ 
+@@ -154,7 +153,7 @@ SRenderFactory_D2D::~SRenderFactory_D2D()
+     m_pDWriteFactory = NULL;
+     m_pD2DFactory = NULL;
+     m_defFont = NULL;
+-    CoUninitialize();
++    if (m_comInitialized) CoUninitialize();
+ }
+ 
+ BOOL SRenderFactory_D2D::Init()
+@@ -170,11 +169,6 @@ BOOL SRenderFactory_D2D::Init()
+     if (!SUCCEEDED(hr))
+         return FALSE;
+ 
+-    // Create WIC factory.
+-    hr = CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory, reinterpret_cast<void **>(&m_pWICImageFactory));
+-    if (!SUCCEEDED(hr))
+-        return FALSE;
+-
+     LOGFONT lf = { 0 };
+     lf.lfHeight = 20;
+     _tcscpy(lf.lfFaceName, _T("宋体"));
+@@ -183,15 +177,35 @@ BOOL SRenderFactory_D2D::Init()
+     return TRUE;
+ }
+ 
++IWICImagingFactory *SRenderFactory_D2D::GetWicImgFactory()
++{
++    if (!m_pWICImageFactory)
++    {
++        if (!m_comInitialized)
++        {
++            const HRESULT hr = CoInitialize(NULL);
++            if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return NULL;
++            m_comInitialized = SUCCEEDED(hr);
++        }
++        CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory,
++                         reinterpret_cast<void **>(&m_pWICImageFactory));
++    }
++    return m_pWICImageFactory;
++}
++
+ BOOL SRenderFactory_D2D::CreateRenderTarget(IRenderTarget **ppRenderTarget, int nWid, int nHei)
+ {
+-    *ppRenderTarget = new SRenderTarget_D2D(this, nWid, nHei);
++    auto *target = new SRenderTarget_D2D(this, nWid, nHei);
++    if (!target->IsReady()) { target->Release(); *ppRenderTarget = NULL; return FALSE; }
++    *ppRenderTarget = target;
+     return TRUE;
+ }
+ 
+ BOOL SRenderFactory_D2D::CreateRenderTarget2(THIS_ IRenderTarget **ppRenderTarget, HWND hWnd)
+ {
+-    *ppRenderTarget = new SRenderTarget_D2D(this, hWnd);
++    auto *target = new SRenderTarget_D2D(this, hWnd);
++    if (!target->IsReady()) { target->Release(); *ppRenderTarget = NULL; return FALSE; }
++    *ppRenderTarget = target;
+     return TRUE;
+ }
+ 
+@@ -686,6 +700,9 @@ SBitmap_D2D::SBitmap_D2D(IRenderFactory *pRenderFac)
+ 
+ HRESULT SBitmap_D2D::Init(int nWid, int nHei, const LPVOID pBits /*=NULL*/)
+ {
++    m_devicePixels.Free();
++    m_cachedBitmap = NULL;
++    m_cachedTarget = NULL;
+     m_bmp2 = NULL;
+     m_sz.cx = nWid;
+     m_sz.cy = nHei;
+@@ -695,6 +712,7 @@ HRESULT SBitmap_D2D::Init(int nWid, int nHei, const LPVOID pBits /*=NULL*/)
+         nHei = 1;
+     ID2D1Factory *pFac = toD2DFac(GetRenderFactory());
+     IWICImagingFactory *pFac2 = toD2DWicImgFac(GetRenderFactory());
++    if (!pFac2) return E_FAIL;
+     HRESULT hr = E_FAIL;
+     if (pBits)
+         hr = pFac2->CreateBitmapFromMemory(nWid, nHei, GUID_WICPixelFormat32bppPBGRA, nWid * 4, nWid * nHei * 4, (BYTE *)pBits, &m_bmp2);
+@@ -707,6 +725,20 @@ HRESULT SBitmap_D2D::Init(int nWid, int nHei, const LPVOID pBits /*=NULL*/)
+     return hr;
+ }
+ 
++HRESULT SBitmap_D2D::InitDevicePixels(int width, int height, const void *pixels)
++{
++    if (width <= 0 || height <= 0 || !pixels) return E_INVALIDARG;
++    m_cachedBitmap = NULL;
++    m_cachedTarget = NULL;
++    m_bmp2 = NULL;
++    const size_t bytes = static_cast<size_t>(width) * height * 4;
++    char *buffer = m_devicePixels.Allocate(bytes);
++    if (!buffer) return E_OUTOFMEMORY;
++    memcpy(buffer, pixels, bytes);
++    m_sz = {width, height};
++    return S_OK;
++}
++
+ HRESULT SBitmap_D2D::Init2(IImgFrame *pFrame)
+ {
+     HRESULT hr = S_OK;
+@@ -782,6 +814,8 @@ SIZE SBitmap_D2D::Size() const
+ 
+ LPVOID SBitmap_D2D::LockPixelBits()
+ {
++    m_cachedBitmap = NULL;
++    m_cachedTarget = NULL;
+     if (!m_bmp2)
+         return NULL;
+     if (m_lock)
+@@ -812,6 +846,7 @@ void SBitmap_D2D::UnlockPixelBits(LPVOID pBuf)
+ 
+ const LPVOID SBitmap_D2D::GetPixelBits() const
+ {
++    if (!m_bmp2) return (char *)m_devicePixels;
+     WICRect rc = { 0, 0, m_sz.cx, m_sz.cy };
+     SComPtr<IWICBitmapLock> lock;
+     HRESULT hr = m_bmp2->Lock(&rc, WICBitmapLockRead, &lock);
+@@ -928,8 +963,17 @@ HRESULT SBitmap_D2D::Save2(CTHIS_ LPCWSTR pszFileName, ImgFmt imgFmt) SCONST
+ 
+ SComPtr<ID2D1Bitmap> SBitmap_D2D::toD2D1Bitmap(ID2D1RenderTarget *pRT) const
+ {
++    if (m_devicePixels && m_cachedTarget == pRT && m_cachedBitmap) return m_cachedBitmap;
+     SComPtr<ID2D1Bitmap> ret;
+-    pRT->CreateBitmapFromWicBitmap(m_bmp2, &ret);
++    const auto properties = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f, 96.f);
++    if (m_bmp2) pRT->CreateBitmapFromWicBitmap(m_bmp2, &properties, &ret);
++    else if (m_devicePixels) pRT->CreateBitmap(SizeU(m_sz.cx, m_sz.cy), (const char *)m_devicePixels,
++                                               m_sz.cx * 4, properties, &ret);
++    if (m_devicePixels && ret)
++    {
++        m_cachedTarget = pRT;
++        m_cachedBitmap = ret;
++    }
+     return ret;
+ }
+ 
+@@ -1056,6 +1100,11 @@ void SRegion_D2D::CombineRgn(const IRegionS *pRgnSrc, int nCombineMode)
+ 
+ void SRegion_D2D::CombineGeometry(ID2D1Geometry *hRgn, int nCombineMode)
+ {
++    if (nCombineMode == RGN_COPY)
++    {
++        m_hRgn = hRgn;
++        return;
++    }
+     SComPtr<ID2D1PathGeometry> pIPathGeo;
+     ID2D1Factory *pFac = toD2DFac(GetRenderFactory());
+     pFac->CreatePathGeometry(&pIPathGeo);
+@@ -1066,15 +1115,9 @@ void SRegion_D2D::CombineGeometry(ID2D1Geometry *hRgn, int nCombineMode)
+     {
+         return;
+     }
+-    if (nCombineMode == RGN_COPY)
+-    {
+-        hr = hRgn->CombineWithGeometry(hRgn, D2D1_COMBINE_MODE_UNION, NULL, D2D1_DEFAULT_FLATTENING_TOLERANCE, pSink);
+-    }
+-    else
++    D2D1_COMBINE_MODE d2dCombineMode;
++    switch (nCombineMode)
+     {
+-        D2D1_COMBINE_MODE d2dCombineMode;
+-        switch (nCombineMode)
+-        {
+         case RGN_OR:
+             d2dCombineMode = D2D1_COMBINE_MODE_UNION;
+             break;
+@@ -1087,12 +1130,13 @@ void SRegion_D2D::CombineGeometry(ID2D1Geometry *hRgn, int nCombineMode)
+         case RGN_XOR:
+             d2dCombineMode = D2D1_COMBINE_MODE_XOR;
+             break;
+-        }
+-        hr = m_hRgn->CombineWithGeometry(hRgn, d2dCombineMode, NULL, D2D1_DEFAULT_FLATTENING_TOLERANCE, pSink);
++        default:
++            return;
+     }
++    hr = m_hRgn->CombineWithGeometry(hRgn, d2dCombineMode, NULL, D2D1_DEFAULT_FLATTENING_TOLERANCE, pSink);
+     pSink->Close();
+ 
+-    m_hRgn = pIPathGeo;
++    if (SUCCEEDED(hr)) m_hRgn = pIPathGeo;
+ }
+ 
+ BOOL SRegion_D2D::PtInRegion(POINT pt) const
+@@ -1228,24 +1272,8 @@ SRenderTarget_D2D::SRenderTarget_D2D(IRenderFactory *pRenderFactory, int nWid, i
+     D2D1_PIXEL_FORMAT pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+ 
+     HRESULT hr = pD2DFac->CreateWicBitmapRenderTarget(pBmp, D2D1::RenderTargetProperties(targetType, pixelFormat, 0.0, 0.0, D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE), (ID2D1RenderTarget **)&m_rt);
+-    m_ptOrg.x = m_ptOrg.y = 0;
+-    m_ptCur.x = m_ptCur.y = 0;
+-    m_mtx = Matrix3x2F::Identity();
+-    SetAntiAlias(m_bAntiAlias);
+-
+-    CreatePen(PS_SOLID, SColor(0, 0, 0).toCOLORREF(), 1, &m_defPen);
+-
+-    CreateSolidColorBrush(SColor(0, 0, 0).toCOLORREF(), &m_defBrush);
+-
+-    m_defFont = pRenderFactory->GetDefFont();
+-
+-    SelectObject(m_defBrush, NULL);
+-    SelectObject(m_defPen, NULL);
+-    SelectObject(m_defFont, NULL);
+-
+-    m_canvsSize.cx = nWid;
+-    m_canvsSize.cy = nHei;
+-    m_clipStack.Attach(new SClipStack(m_pRenderFactory, nWid, nHei));
++    if (FAILED(hr)) return;
++    InitTarget(nWid, nHei);
+ }
+ 
+ SRenderTarget_D2D::SRenderTarget_D2D(IRenderFactory *pRenderFactory, HWND hWnd)
+@@ -1264,36 +1292,53 @@ SRenderTarget_D2D::SRenderTarget_D2D(IRenderFactory *pRenderFactory, HWND hWnd)
+     CRect rc;
+     GetClientRect(m_hWnd, &rc);
+     D2D1_SIZE_U size = D2D1::SizeU(static_cast<UINT32>(rc.Width()), static_cast<UINT32>(rc.Height()));
+-    D2D1_PIXEL_FORMAT pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
++    D2D1_PIXEL_FORMAT pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+ 
+     ID2D1HwndRenderTarget *rt = NULL;
+-    HRESULT hr = pD2DFac->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_HARDWARE, pixelFormat, 0.0, 0.0, D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE), D2D1::HwndRenderTargetProperties(m_hWnd, size, D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS), &rt);
+-    if (SUCCEEDED(hr))
+-    {
+-        rt->SetDpi(96, 96);
+-        m_rt = rt;
+-        rt->Release();
+-    }
+-    SetAntiAlias(m_bAntiAlias);
++    HRESULT hr = pD2DFac->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, pixelFormat, 96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE), D2D1::HwndRenderTargetProperties(m_hWnd, size, D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS), &rt);
++    if (FAILED(hr)) return;
++    m_rt = rt;
++    rt->Release();
++    m_rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
++    InitTarget(rc.Width(), rc.Height());
++}
++
++SRenderTarget_D2D::SRenderTarget_D2D(SRenderTarget_D2D *parent, int width, int height)
++    : m_hWnd(NULL)
++    , m_compatibleParent(parent->m_rt)
++    , m_curColor(0xFF000000)
++    , m_pRenderFactory(parent->m_pRenderFactory)
++    , m_bAntiAlias(TRUE)
++    , m_cDrawing(0)
++    , m_hBmp(NULL)
++    , m_cachedPenColor(CR_INVALID)
++    , m_xferMode(kSrcOver_Mode)
++{
++    if (FAILED(m_compatibleParent->CreateCompatibleRenderTarget(
++            SizeF(static_cast<float>(width), static_cast<float>(height)), &m_compatibleTarget))) return;
++    m_rt = m_compatibleTarget;
++    InitTarget(width, height);
++}
++
++bool SRenderTarget_D2D::IsCompatibleWith(const SRenderTarget_D2D *parent) const
++{
++    return m_compatibleTarget && m_compatibleParent == parent->m_rt.p;
++}
+ 
++void SRenderTarget_D2D::InitTarget(int width, int height)
++{
+     m_ptOrg.x = m_ptOrg.y = 0;
++    m_ptCur.x = m_ptCur.y = 0;
+     m_mtx = Matrix3x2F::Identity();
+-
++    SetAntiAlias(m_bAntiAlias);
+     CreatePen(PS_SOLID, SColor(0, 0, 0).toCOLORREF(), 1, &m_defPen);
+-
+     CreateSolidColorBrush(SColor(0, 0, 0).toCOLORREF(), &m_defBrush);
+-
+-    LOGFONT lf = { 0 };
+-    lf.lfHeight = 20;
+-    _tcscpy(lf.lfFaceName, _T("宋体"));
+-    pRenderFactory->CreateFont(&m_defFont, &lf);
+-
++    m_defFont = m_pRenderFactory->GetDefFont();
+     SelectObject(m_defBrush, NULL);
+     SelectObject(m_defPen, NULL);
+     SelectObject(m_defFont, NULL);
+-
+-    m_canvsSize = rc.Size();
+-    m_clipStack.Attach(new SClipStack(m_pRenderFactory, rc.right, rc.bottom));
++    m_canvsSize = {width, height};
++    m_clipStack.Attach(new SClipStack(m_pRenderFactory, width, height));
+ }
+ 
+ SRenderTarget_D2D::~SRenderTarget_D2D()
+@@ -1327,6 +1372,7 @@ HRESULT SRenderTarget_D2D::CreateGradientBrush(THIS_ const GradientItem *pGradie
+ 
+ HRESULT SRenderTarget_D2D::Resize(SIZE sz)
+ {
++    m_surfaceBrush = NULL;
+     if (IsOffscreen())
+     {
+         SASSERT(m_cDrawing == 0);
+@@ -1344,6 +1390,7 @@ HRESULT SRenderTarget_D2D::Resize(SIZE sz)
+         D2D1_PIXEL_FORMAT pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+ 
+         HRESULT hr = pD2DFac->CreateWicBitmapRenderTarget(pBmp, D2D1::RenderTargetProperties(targetType, pixelFormat, 0.0, 0.0, D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE), (ID2D1RenderTarget **)&m_rt);
++        if (FAILED(hr)) return hr;
+     }
+     else
+     {
+@@ -1354,17 +1401,18 @@ HRESULT SRenderTarget_D2D::Resize(SIZE sz)
+         ID2D1Factory *pD2DFac = toD2DFac(m_pRenderFactory);
+ 
+         ID2D1HwndRenderTarget *rt = NULL;
+-        D2D1_PIXEL_FORMAT pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+-        HRESULT hr = pD2DFac->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_HARDWARE, pixelFormat, 0.0, 0.0, D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE), D2D1::HwndRenderTargetProperties(m_hWnd, size, D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS), &rt);
++        D2D1_PIXEL_FORMAT pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
++        HRESULT hr = pD2DFac->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, pixelFormat, 96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE), D2D1::HwndRenderTargetProperties(m_hWnd, size, D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS), &rt);
+         if (SUCCEEDED(hr))
+         {
+             m_rt = rt;
+-            rt->SetDpi(96, 96);
+             rt->Release();
+         }
++        if (FAILED(hr)) return hr;
+     }
+     SASSERT(m_rt);
+     SetAntiAlias(m_bAntiAlias);
++    if (m_hWnd) m_rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+ 
+     m_ptOrg = CPoint(0, 0);
+     m_mtx = Matrix3x2F::Identity();
+@@ -1491,15 +1539,20 @@ HRESULT SRenderTarget_D2D::BitBlt(LPCRECT pRcDest, IRenderTarget *pRTSour, int x
+     bool bDrawing = pRTGdiSrc->m_cDrawing > 0;
+     if (bDrawing)
+         pRTGdiSrc->m_rt->EndDraw();
+-    SBitmap_D2D *pSrc = pRTGdiSrc->m_curBmp;
++    SComPtr<ID2D1Bitmap> bitmap;
++    if (pRTGdiSrc->m_compatibleTarget)
++    {
++        if (pRTGdiSrc->IsCompatibleWith(this)) pRTGdiSrc->m_compatibleTarget->GetBitmap(&bitmap);
++    }
++    else if (pRTGdiSrc->m_curBmp) bitmap = pRTGdiSrc->m_curBmp->toD2D1Bitmap(m_rt);
+     CRect rcDst(pRcDest);
+     CRect rcSrc(xSrc, ySrc, xSrc + rcDst.Width(), ySrc + rcDst.Height());
+     rcSrc.OffsetRect(pRTGdiSrc->m_ptOrg);
+     D2D1_RECT_F rcSrcF = toRectF(&rcSrc);
+-    ApplyXfermodeForBitmap(pSrc->toD2D1Bitmap(m_rt), toRectF(pRcDest), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &rcSrcF);
++    if (bitmap) ApplyXfermodeForBitmap(bitmap, toRectF(pRcDest), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &rcSrcF);
+     if (bDrawing)
+         pRTGdiSrc->m_rt->BeginDraw();
+-    return S_OK;
++    return bitmap ? S_OK : E_FAIL;
+ }
+ 
+ HRESULT SRenderTarget_D2D::DrawText(LPCTSTR pszText, int cchLen, LPRECT pRc, UINT uFormat)
+@@ -1656,7 +1709,7 @@ HRESULT SRenderTarget_D2D::DrawText(LPCTSTR pszText, int cchLen, LPRECT pRc, UIN
+ HRESULT SRenderTarget_D2D::MeasureText(LPCTSTR pszText, int cchLen, SIZE *psz)
+ {
+     RECT rc = { 0, 0, 10000000, 10000000 };
+-    DrawText(pszText, cchLen, &rc, DT_SINGLELINE | DT_CALCRECT);
++    DrawText(pszText, cchLen, &rc, DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+     psz->cx = rc.right;
+     psz->cy = rc.bottom;
+     return S_OK;
+@@ -1730,6 +1783,31 @@ HRESULT SRenderTarget_D2D::DrawRoundRect(LPCRECT pRect, POINT pt)
+     return S_OK;
+ }
+ 
++ID2D1SolidColorBrush *SRenderTarget_D2D::GetSurfaceBrush(COLORREF color)
++{
++    const auto paint = D2DColor(color).toD2DColor();
++    if (!m_surfaceBrush) m_rt->CreateSolidColorBrush(paint, &m_surfaceBrush);
++    else m_surfaceBrush->SetColor(paint);
++    return m_surfaceBrush;
++}
++
++HRESULT SRenderTarget_D2D::DrawRoundedSurface(float left, float top, float right, float bottom,
++    float radius, COLORREF color, float strokeWidth)
++{
++    auto *brush = GetSurfaceBrush(color);
++    if (!brush) return E_FAIL;
++    const auto shape = D2D1::RoundedRect(D2D1::RectF(left, top, right, bottom), radius, radius);
++    if (strokeWidth > 0) m_rt->DrawRoundedRectangle(shape, brush, strokeWidth);
++    else m_rt->FillRoundedRectangle(shape, brush);
++    return S_OK;
++}
++
++void SRenderTarget_D2D::DrawSegment(float x1, float y1, float x2, float y2, COLORREF color, float width)
++{
++    if (auto *brush = GetSurfaceBrush(color))
++        m_rt->DrawLine(Point2F(x1, y1), Point2F(x2, y2), brush, width);
++}
++
+ HRESULT SRenderTarget_D2D::FillRoundRect(LPCRECT pRect, POINT pt)
+ {
+     SComPtr<ID2D1Brush> br = m_curBrush->toBrush(m_rt, pRect);
+@@ -2225,6 +2303,11 @@ HDC SRenderTarget_D2D::GetDC(UINT uFlag)
+         {
+             ::SetViewportOrgEx(hdc, m_ptOrg.x, m_ptOrg.y, NULL);
+         }
++        else
++        {
++            m_rtGdi = NULL;
++            if (!m_cDrawing) m_rt->EndDraw();
++        }
+         return hdc;
+     }
+     else
+@@ -2339,9 +2422,8 @@ HRESULT SRenderTarget_D2D::DrawGradientPath(THIS_ const IPathS *path, const Grad
+         path->getBounds(&rcBox);
+     }
+     SComPtr<ID2D1Brush> d2dBr = br->toBrush(m_rt, &rcBox);
+-    SPen_D2D *pen = (SPen_D2D *)(IPenS *)m_curPen;
+-    SComPtr<ID2D1Brush> penBr = pen->GetColorBrush(m_rt);
+-    m_rt->DrawGeometry(path2->GetPath(), penBr, pen->GetWidth(), pen->GetStrokeStyle());
++    if (d2dBr)
++        m_rt->FillGeometry(path2->GetPath(), d2dBr);
+     return S_OK;
+ }
+ 
+@@ -2608,6 +2690,18 @@ HRESULT SRenderTarget_D2D::CreateRegion(IRegionS **ppRegion)
+ HRESULT SRenderTarget_D2D::PushClipPath(const IPathS *path, UINT mode, BOOL doAntiAlias /*= false*/)
+ {
+     SPath_D2D *path2 = (SPath_D2D *)path;
++    if (mode == RGN_AND)
++    {
++        SComPtr<ID2D1Layer> layer;
++        HRESULT hr = m_rt->CreateLayer(&layer);
++        if (FAILED(hr)) return hr;
++        auto antialias = doAntiAlias ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED;
++        m_rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), path2->GetPath(), antialias), layer);
++        SAutoRefPtr<IRegionS> region;
++        region.Attach(new SRegion_D2D(m_pRenderFactory, path2->GetPath()));
++        m_clipStack->PushClipRegion(region, RGN_COPY);
++        return S_OK;
++    }
+     SRegion_D2D region(m_pRenderFactory, path2->GetPath());
+     return PushClipRegion(&region, mode);
+ }
+@@ -3056,13 +3150,13 @@ void SRenderTarget_D2D::EndDraw(THIS)
+     if (--m_cDrawing == 0)
+     {
+         HRESULT hr = m_rt->EndDraw();
+-        if (hr == D2DERR_RECREATE_TARGET)
++        if (hr == D2DERR_RECREATE_TARGET && m_compatibleTarget)
+         {
+-            Resize(m_canvsSize); // recreate render target.
++            m_compatibleParent = NULL;
+         }
+-        else if (hr == S_OK)
++        else if (hr == D2DERR_RECREATE_TARGET)
+         {
+-            m_rt->Flush();
++            Resize(m_canvsSize); // recreate render target.
+         }
+     }
+ }
+@@ -3856,7 +3950,9 @@ namespace RENDER_D2D
+ {
+ BOOL SCreateInstance(IObjRef **ppRenderFactory)
+ {
+-    *ppRenderFactory = new SRenderFactory_D2D;
++    auto *factory = new SRenderFactory_D2D;
++    if (!factory->IsReady()) { factory->Release(); *ppRenderFactory = NULL; return FALSE; }
++    *ppRenderFactory = factory;
+     return TRUE;
+ }
+ } // namespace RENDER_D2D
+@@ -3875,10 +3971,19 @@ SClipStack::SClipStack(IRenderFactory *pRenderFactory, int nWid, int nHei)
+ 
+ void SClipStack::PushClipRect(LPCRECT pRect, UINT mode)
+ {
+-    SRegion_D2D rgn(m_fac);
+-    rgn.CombineRect(pRect, RGN_COPY);
+-    SAutoRefPtr<IRegionS> rgn2 = CombineRegion(&rgn, mode);
+-    LayerInfo layer = { rgn2, false };
++    RECT bounds = *pRect;
++    auto *previous = static_cast<SRegion_D2D *>(m_stack.GetTail().rgn.operator->());
++    if (mode == RGN_AND && previous->IsRect())
++    {
++        RECT clip;
++        previous->GetRgnBox(&clip);
++        IntersectRect(&bounds, &bounds, &clip);
++    }
++    SAutoRefPtr<IRegionS> region;
++    m_fac->CreateRegion(&region);
++    region->CombineRect(&bounds, RGN_COPY);
++    if (mode == RGN_AND && !previous->IsRect()) region = CombineRegion(region, mode);
++    LayerInfo layer = { region, false };
+     m_stack.AddTail(layer);
+ }
+ 
+@@ -4665,3 +4770,38 @@ EXTERN_C BOOL Render_D2D_SCreateInstance(IObjRef **ppRenderFactory)
+ {
+     return SOUI::RENDER_D2D::SCreateInstance(ppRenderFactory);
+ }
++
++EXTERN_C HRESULT Render_D2D_DrawRoundedSurface(SOUI::IRenderTarget *target, float left, float top,
++    float right, float bottom, float radius, COLORREF color, float strokeWidth)
++{
++    return static_cast<SOUI::SRenderTarget_D2D *>(target)->DrawRoundedSurface(left, top, right, bottom, radius, color, strokeWidth);
++}
++
++EXTERN_C void Render_D2D_DrawSegment(SOUI::IRenderTarget *target, float x1, float y1, float x2, float y2,
++    COLORREF color, float width)
++{
++    static_cast<SOUI::SRenderTarget_D2D *>(target)->DrawSegment(x1, y1, x2, y2, color, width);
++}
++
++EXTERN_C BOOL Render_D2D_CreateBackdrop(SOUI::IRenderTarget *target, int width, int height, SOUI::IRenderTarget **backdrop)
++{
++    auto *renderer = new SOUI::SRenderTarget_D2D(static_cast<SOUI::SRenderTarget_D2D *>(target), width, height);
++    if (!renderer->IsReady())
++    {
++        renderer->Release();
++        *backdrop = NULL;
++        return FALSE;
++    }
++    *backdrop = renderer;
++    return TRUE;
++}
++
++EXTERN_C BOOL Render_D2D_IsBackdropCompatible(SOUI::IRenderTarget *target, SOUI::IRenderTarget *backdrop)
++{
++    return static_cast<SOUI::SRenderTarget_D2D *>(backdrop)->IsCompatibleWith(static_cast<SOUI::SRenderTarget_D2D *>(target));
++}
++
++EXTERN_C HRESULT Render_D2D_InitDevicePixels(SOUI::IBitmapS *bitmap, int width, int height, const void *pixels)
++{
++    return static_cast<SOUI::SBitmap_D2D *>(bitmap)->InitDevicePixels(width, height, pixels);
++}
+diff --git a/components/render-d2d/render-d2d.h b/components/render-d2d/render-d2d.h
+index 740a8ab..0366ec4 100644
+--- a/components/render-d2d/render-d2d.h
++++ b/components/render-d2d/render-d2d.h
+@@ -3,6 +3,7 @@
+ 
+ #include <helper/SColor.h>
+ #include <helper/obj-ref-impl.hpp>
++#include <helper/SAutoBuf.h>
+ #include <sobject/Sobject.hpp>
+ #include <string/tstring.h>
+ #include <string/strcpcvt.h>
+@@ -58,7 +59,8 @@ protected:
+ public:
+ 	ID2D1Factory * GetD2D1Factory(){return m_pD2DFactory;}
+ 	IDWriteFactory * GetDWriteFactory(){return m_pDWriteFactory;}
+-	IWICImagingFactory *GetWicImgFactory(){return m_pWICImageFactory;}
++	IWICImagingFactory *GetWicImgFactory();
++	BOOL IsReady() const { return m_defFont != NULL; }
+ protected:
+ 	BOOL Init();
+ 
+@@ -67,6 +69,7 @@ protected:
+ 	SComPtr<ID2D1Factory> m_pD2DFactory;
+ 	SComPtr<IDWriteFactory> m_pDWriteFactory;
+ 	SComPtr<IWICImagingFactory> m_pWICImageFactory;
++	bool m_comInitialized = false;
+ };
+ 
+ 
+@@ -300,6 +303,7 @@ public:
+ 	virtual IMaskFilter* GetMaskFilter(){return NULL;}
+ public:
+ 	SComPtr<ID2D1Bitmap> toD2D1Bitmap(ID2D1RenderTarget *pRT) const;
++	HRESULT InitDevicePixels(int width, int height, const void *pixels);
+ 	IWICBitmap* GetBitmap() {return m_bmp2;}
+ 	static HBITMAP CreateGDIBitmap( int nWid,int nHei,void ** ppBits );
+ protected:
+@@ -308,6 +312,9 @@ protected:
+ 	SIZE        m_sz;
+ 	SComPtr<IWICBitmap> m_bmp2;
+ 	IWICBitmapLock* m_lock;
++	mutable SComPtr<ID2D1RenderTarget> m_cachedTarget;
++	mutable SComPtr<ID2D1Bitmap> m_cachedBitmap;
++	SAutoBuf m_devicePixels;
+ };
+ 
+ //////////////////////////////////////////////////////////////////////////
+@@ -485,7 +492,13 @@ class SRenderTarget_D2D: public TObjRefImpl<IRenderTarget>
+ public:
+ 	SRenderTarget_D2D(IRenderFactory* pRenderFactory,int nWid,int nHei);
+ 	SRenderTarget_D2D(IRenderFactory* pRenderFactory,HWND hWnd);
++	SRenderTarget_D2D(SRenderTarget_D2D *parent, int width, int height);
+ 	~SRenderTarget_D2D();
++	BOOL IsReady() const { return m_rt != NULL; }
++	bool IsCompatibleWith(const SRenderTarget_D2D *parent) const;
++	HRESULT DrawRoundedSurface(float left, float top, float right, float bottom,
++	                           float radius, COLORREF color, float strokeWidth);
++	void DrawSegment(float x1, float y1, float x2, float y2, COLORREF color, float width);
+ 
+ 	STDMETHOD_(void, BeginDraw)(THIS) OVERRIDE;
+ 	STDMETHOD_(void, EndDraw)(THIS) OVERRIDE;
+@@ -597,7 +610,12 @@ public:
+ 
+ 	HWND					   m_hWnd;
+ 	SComPtr<ID2D1RenderTarget> m_rt;
++	SComPtr<ID2D1RenderTarget> m_compatibleParent;
++	SComPtr<ID2D1BitmapRenderTarget> m_compatibleTarget;
++	void InitTarget(int width, int height);
+ 	SComPtr<ID2D1GdiInteropRenderTarget> m_rtGdi;
++	SComPtr<ID2D1SolidColorBrush> m_surfaceBrush;
++	ID2D1SolidColorBrush *GetSurfaceBrush(COLORREF color);
+ 	SAutoRefPtr<SClipStack>    m_clipStack;
+ 	int						   m_saveState;
+ 	SIZE					   m_canvsSize;
+@@ -634,3 +652,10 @@ namespace RENDER_D2D
+ SNSEND
+ 
+ EXTERN_C BOOL Render_D2D_SCreateInstance(IObjRef ** ppRenderFactory);
++EXTERN_C HRESULT Render_D2D_DrawRoundedSurface(SOUI::IRenderTarget *target, float left, float top,
++    float right, float bottom, float radius, COLORREF color, float strokeWidth);
++EXTERN_C void Render_D2D_DrawSegment(SOUI::IRenderTarget *target, float x1, float y1, float x2, float y2,
++    COLORREF color, float width);
++EXTERN_C BOOL Render_D2D_CreateBackdrop(SOUI::IRenderTarget *target, int width, int height, SOUI::IRenderTarget **backdrop);
++EXTERN_C BOOL Render_D2D_IsBackdropCompatible(SOUI::IRenderTarget *target, SOUI::IRenderTarget *backdrop);
++EXTERN_C HRESULT Render_D2D_InitDevicePixels(SOUI::IBitmapS *bitmap, int width, int height, const void *pixels);

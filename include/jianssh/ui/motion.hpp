@@ -66,7 +66,7 @@ inline double ease(double t, Easing easing = Easing::Smoothstep) noexcept {
 // Analytical damped harmonic oscillator evaluated at monotonic timestamps,
 // never Euler-integrated per frame. Guarantees frame-rate independence, exact
 // instantaneous velocity for jelly squash-and-stretch, seamless mid-flight
-// retargeting, and strictly finite settling time so idle CPU stays at zero.
+// retargeting, and strictly finite settling time.
 class Spring {
 public:
     struct Params {
@@ -74,7 +74,7 @@ public:
         double damping = 0.64;     // Damping ratio zeta (<1 gives soft liquid rebound)
         double pos_eps = 0.08;     // Settling position threshold
         double vel_eps = 0.50;     // Settling velocity threshold
-        double max_seconds = 0.56; // Hard settling cap for power saving
+        double max_seconds = 0.56; // Maximum settling time
     };
 
     explicit Spring(double initial = 0.0, Params params = {22.0, 0.64, 0.08, 0.50, 0.56}) noexcept
@@ -160,7 +160,7 @@ public:
             v = c1 * r1 * e1 + c2 * r2 * e2;
         }
         // Smooth cosine taper across the final 12% of max_seconds so the hard
-        // power-saving cap never produces a visible snap.
+        // settling cap never produces a visible snap.
         const double taper_start = params_.max_seconds * 0.88;
         if (t > taper_start) {
             const double u = (t - taper_start) / (params_.max_seconds - taper_start);
@@ -238,7 +238,7 @@ private:
 
 // Two phase page transition: the outgoing page fades and glides away, then the
 // incoming page slides in with a soft liquid spring settle. Only one page is
-// ever drawn, so every ImGui widget keeps its identity and state.
+// ever drawn, so every widget keeps its identity and state.
 class PageTransition {
 public:
     enum class Phase { Idle, Out, In };
@@ -319,37 +319,19 @@ private:
     Tween tween_{1.0};
 };
 
-struct FramePlan {
-    bool render = false;
-    // nullopt means wait indefinitely for an event, zero means do not wait.
-    std::optional<std::chrono::nanoseconds> wait;
-};
-
-// Caller waits for events with the indicated timeout; no sleeping or platform APIs here.
-// Mark rendered frames with did_render(). Dirty events wake idle loops immediately.
+// Pace visible frames while allowing the host to draw promptly after an input event.
 class FrameScheduler {
 public:
     static constexpr auto frame_interval = std::chrono::nanoseconds{16'666'667};
-    explicit FrameScheduler(std::chrono::milliseconds idle_wait = std::chrono::milliseconds{250},
-                            std::chrono::nanoseconds refresh_interval = frame_interval)
-        : idle_wait_(std::clamp(idle_wait, std::chrono::milliseconds{1}, std::chrono::milliseconds{250})),
-          refresh_interval_(refresh_interval > std::chrono::nanoseconds{0} ? refresh_interval : frame_interval) {}
-    [[nodiscard]] FramePlan plan(MotionClock::time_point now, bool visible, bool active,
-                                 bool dirty = false) const noexcept {
-        if (!visible) return {false, std::nullopt};
-        if (!last_frame_) return {true, std::chrono::nanoseconds{0}};
-        if (active) {
-            const auto remaining = refresh_interval_ - std::chrono::duration_cast<std::chrono::nanoseconds>(now - *last_frame_);
-            if (remaining > std::chrono::nanoseconds{0}) return {false, remaining};
-            return {true, std::chrono::nanoseconds{0}};
-        }
-        if (dirty) return {true, std::chrono::nanoseconds{0}};
-        return {false, std::chrono::duration_cast<std::chrono::nanoseconds>(idle_wait_)};
+    explicit FrameScheduler(std::chrono::nanoseconds refresh_interval = frame_interval)
+        : refresh_interval_(refresh_interval > std::chrono::nanoseconds{0} ? refresh_interval : frame_interval) {}
+    [[nodiscard]] std::chrono::nanoseconds time_until_frame(MotionClock::time_point now) const noexcept {
+        if (!last_frame_) return std::chrono::nanoseconds::zero();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - *last_frame_);
+        return std::max(std::chrono::nanoseconds::zero(), refresh_interval_ - elapsed);
     }
     void did_render(MotionClock::time_point now) noexcept { last_frame_ = now; }
-    [[nodiscard]] std::chrono::nanoseconds refresh_interval() const noexcept { return refresh_interval_; }
 private:
-    std::chrono::milliseconds idle_wait_;
     std::chrono::nanoseconds refresh_interval_;
     std::optional<MotionClock::time_point> last_frame_;
 };

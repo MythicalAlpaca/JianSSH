@@ -81,7 +81,7 @@ cmake --install "$WORK/b-mbedtls"
 cmake -S "$WORK/libssh2-1.11.1" -B "$WORK/b-libssh2" "${common[@]}" -DBUILD_STATIC_LIBS=ON -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DCRYPTO_BACKEND=mbedTLS -DMBEDTLS_INCLUDE_DIR="$PREFIX/include" -DMBEDCRYPTO_LIBRARY="$PREFIX/lib/libmbedcrypto.a" -DENABLE_ZLIB_COMPRESSION=ON -DZLIB_INCLUDE_DIR="$PREFIX/include" -DZLIB_LIBRARY="$PREFIX/lib/libz.a"
 cmake --build "$WORK/b-libssh2" -j "$JOBS"
 cmake --install "$WORK/b-libssh2"
-mkdir -p "$WORK/obj" "$PREFIX/include/imgui" "$PREFIX/include/libvterm" "$PREFIX/include/sqlite"
+mkdir -p "$WORK/obj" "$PREFIX/include/libvterm" "$PREFIX/include/sqlite"
 vt="$WORK/libvterm-0.3.3"; sql="$WORK/sqlite-amalgamation-3470200"
 for src in "$vt"/src/*.c; do
  "$WORK/cc" -O2 -fPIC -std=c99 -I"$vt/include" -c "$src" -o "$WORK/obj/vterm-$(basename "$src" .c).o"
@@ -103,7 +103,7 @@ cp "$WORK/sources.json" "$ROOT/SOURCES.json"
 {
  printf 'TARGET=%s\nPREFIX=%s\nWORK=%s\nZIG=%s\n' "$TARGET" "$PREFIX" "$WORK" "$ZIG"
  "$ZIG" version; cmake --version
-  printf '%s\n' 'Release/-O2, PIC, static; SQLite THREADSAFE=1; ImGui uses bundled archives; mbedTLS default config, programs/tests OFF; libssh2 mbedTLS and zlib ON; zlib examples OFF.'
+  printf '%s\n' 'Release/-O2, PIC, static; SQLite THREADSAFE=1; mbedTLS default config, programs/tests OFF; libssh2 mbedTLS and zlib ON; zlib examples OFF.'
  printf '%s\n' 'glibc 2.35 is the configured minimum ABI target, NOT evidence of testing on an old distribution. SDL is separate. No upstream test suites run.'
 } > "$ROOT/BUILD-CONFIG.txt"
 cp "$WORK/b-mbedtls/CMakeCache.txt" "$ROOT/mbedtls-CMakeCache.txt"

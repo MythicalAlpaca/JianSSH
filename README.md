@@ -2,9 +2,9 @@
 
 **简体中文** | [English](README.en.md)
 
-基于 C++20、Zig、Dear ImGui、SDL2、libssh2、mbedTLS、libvterm 与 SQLite 的轻量级 SSH 桌面客户端。
+基于 C++20、Zig、SOUI、SDL2、libssh2、mbedTLS、libvterm 与 SQLite 的轻量级 SSH 桌面客户端。
 
-> **项目状态：桌面版。** Linux x86_64 与 Windows x86_64 均已通过实机运行验证。Windows 上凭据库、SSH Agent、本地 chmod 和系统主题探测仍不可用或受限，详见下文平台支持与安全模型。功能范围与数据格式以本版本为准，后续版本可能继续调整。
+> **项目状态：桌面版。** Windows 上凭据库、SSH Agent、本地 chmod 和系统主题探测仍不可用或受限，详见下文平台支持与安全模型。功能范围与数据格式以本版本为准，后续版本可能继续调整。
 
 ## 功能特性
 
@@ -56,7 +56,7 @@
 ### 界面
 
 - 内嵌中文与比例字体，macOS 风格的中性灰材质、系统蓝强调色与圆角控件；支持跟随系统、深色和浅色主题。
-- 入场、悬停、选中、模态与页面切换过渡带有限时长；页面切换采用快出慢入的分段缓动，省电模式默认开启，空闲时按需绘制。
+- 入场、悬停、选中、模态与页面切换过渡带有限时长；页面切换采用快出慢入的分段缓动。
 - 支持 `--reduced-motion` 和界面内的“减少动态效果”选项。
 - 有会话时使用紧凑布局，优先为终端和 SFTP 留出空间。窄窗口通过会话栏的「设备」按钮打开设备导航，SFTP 传输队列默认折叠。
 
@@ -64,8 +64,8 @@
 
 | 目标 | 构建 | 运行验证 | 说明 |
 | --- | --- | --- | --- |
-| Linux x86_64 | ✅ | ✅ 实机验证 | 主力目标，要求 glibc ≥ 2.35；图形栈为 X11/Wayland + OpenGL3 |
-| Windows x86_64 | ✅ | ✅ 实机验证 | GUI 子系统，单 EXE；凭据库、SSH Agent、chmod 和系统主题探测不可用或受限 |
+| Linux x86_64 | ✅ | X11 桌面冒烟验证 | 要求 glibc ≥ 2.35；SOUI GDI/Cairo，Wayland 下需要 XWayland |
+| Windows x86_64 | ✅ | Wine 桌面冒烟验证 | SOUI Direct2D/DirectWrite；GUI 子系统，单 EXE；凭据库、SSH Agent、chmod 和系统主题探测不可用或受限 |
 
 Windows 目标使用依赖根下预编译好的静态归档，不会自动下载依赖；缺少归档时构建会明确报错。除 UCRT/系统 DLL 外不额外依赖 `SDL2.dll`。
 
@@ -80,11 +80,11 @@ Windows 目标使用依赖根下预编译好的静态归档，不会自动下载
 
 ### 准备依赖
 
-两平台静态库分别保存在 `lib/linux/`、`lib/windows/`；配套头文件位于 `include/vendor/linux/`、`include/vendor/windows/`，ImGui 头文件及 SDL/OpenGL 后端位于 `include/imgui/`。正常编译直接使用项目内的库和头文件，不需要下载依赖源码。以下命令仅用于重建其他依赖，`deps/` 为可清理的暂存目录：
+两平台静态库分别保存在 `lib/linux/`、`lib/windows/`；SOUI 归档位于各自的 `soui/` 子目录，头文件位于 `include/vendor/soui/`。正常编译直接使用项目内的库和头文件。SOUI 的版本和重建方式见 [lib/README.md](lib/README.md)；以下命令用于重建其他依赖，`deps/` 为暂存目录：
 
 ```bash
 python3 tools/fetch_deps.py      # 首次下载并校验固定版本源码到项目 deps/
-./tools/build_core_deps.sh       # zlib / mbedTLS / libssh2 / libvterm / SQLite（ImGui 使用内置归档）
+./tools/build_core_deps.sh       # zlib / mbedTLS / libssh2 / libvterm / SQLite
 ./tools/build_desktop_deps.sh    # SDL2 静态代码 + 桌面图形栈头文件
 bash tools/build_core_deps.sh --windows
 bash tools/build_windows_desktop_deps.sh
@@ -108,7 +108,7 @@ python3 tools/import_deps.py     # 将已安装静态库与头文件归入 lib/ 
 
 默认构建要求 Linux 和 Windows 两套静态依赖均已准备；任一目标失败时脚本立即报错退出。`./build.sh all` 等同默认行为，其他 Zig 构建选项可追加在目标参数之后。当前仅支持上述两个 x86_64 桌面目标，不包含 macOS。
 
-最终链接只使用显式静态归档；运行期仍依赖系统的 glibc、X11/Wayland 与 OpenGL 驱动。字体和图标在构建时嵌入二进制，运行时不需要旁置资源文件。
+默认构建会剥离可执行文件中的调试符号。最终链接使用项目内的静态归档；Linux 仍使用系统 glibc 和桌面显示库，Windows 使用系统 Direct2D 和 DirectWrite。字体和图标嵌入二进制。
 
 ### 版本号
 
@@ -134,7 +134,7 @@ JianSSH [--smoke-ms 毫秒] [--screenshot 文件.bmp] [--metrics 文件]
 | `--data-dir 目录` | 使用指定目录下的 `jianssh.db`（凭据库位于同目录） |
 | `--smoke-ms N` | 运行 N 毫秒后自动退出，范围 `0..3600000` |
 | `--screenshot 文件.bmp` | 冒烟运行结束前保存 BMP 截图，需配合 `--smoke-ms` |
-| `--metrics 文件` | 退出时写入帧数、等待次数、运行时长、主题等 JSON 摘要 |
+| `--metrics 文件` | 退出时写入渲染后端、帧数、启动至首帧耗时（`startup_ms`）、单帧耗时和主题等 JSON 摘要 |
 
 ### 环境变量
 
@@ -172,11 +172,11 @@ JianSSH [--smoke-ms 毫秒] [--screenshot 文件.bmp] [--metrics 文件]
 │   ├── metrics/              # 远端采样解析
 │   └── util/                 # Zig/C++ 加密桥接
 ├── src/
-│   ├── main.cpp              # SDL/ImGui 启动、渲染循环与命令行解析
+│   ├── main.cpp              # SDL/SOUI 启动、渲染循环与命令行解析
 │   ├── app/                  # 工作线程与控制器实现
 │   ├── net/                  # libssh2 非阻塞会话实现
 │   ├── store/                # SQLite 存储实现
-│   ├── ui/                   # ImGui 界面实现
+│   ├── ui/                   # 工作区布局、控件与 SOUI 画布
 │   ├── metrics/              # 采样脚本与解析实现
 │   └── zig/crypto.zig        # Argon2id、XChaCha20-Poly1305、安全擦除
 ├── assets/                   # 图标、字体及字体许可证
@@ -190,13 +190,13 @@ JianSSH [--smoke-ms 毫秒] [--screenshot 文件.bmp] [--metrics 文件]
 
 ## 架构说明
 
-- **UI 主线程**只处理 SDL 事件、ImGui 绘制和模型快照，不直接进行文件、SQLite 或网络 IO。
+- **UI 主线程**处理 SDL 事件、SOUI 绘制和模型快照；设备、凭据和网络 IO 在各自的后台线程执行。
 - **HostService** 使用单一 owner 线程访问 SQLite，UI 通过有界命令队列提交操作并轮询不可变快照。
 - **CredentialService** 使用独立工作线程执行本机密钥初始化、加解密和口令读写；退出时清除进程内秘密。
 - **SshSession** 使用单独 IO owner 线程驱动 libssh2，输入、输出和事件队列均有容量上限；超出部分按背压策略处理。
 - **LocalFiles** 与 **Collector** 分别负责本地文件操作和远端采样解析，避免阻塞界面。
-- **按需渲染**：没有动画或新事件时降低帧率/等待事件；字体图集在窗口与 GL 上下文创建期间由后台线程生成，首帧上传 GPU 后释放 CPU 位图。
-- **内存控制**：正文与终端复用同字号中文的图集区域；OpenGL 3.3 使用 R8 单通道字体纹理，避免 RGBA 扩展。构建时生成适配后的 ImGui 后端，不修改依赖源文件。终端回滚无损压缩重复的尾部单元，保留原始列数、颜色、样式和 2000 行上限。
+- **渲染**：窗口可见时以显示器刷新节奏持续绘制，窗口隐藏或最小化时暂停绘制。SOUI 绘制工作区，SDL 负责窗口和输入法。
+- **终端回滚**：终端回滚无损压缩重复的尾部单元，保留原始列数、颜色、样式和 2000 行上限。
 
 ## 安全模型与边界
 
@@ -205,7 +205,7 @@ JianSSH [--smoke-ms 毫秒] [--screenshot 文件.bmp] [--metrics 文件]
 - 终端支持鼠标拖动选择当前可见内容（含回滚历史），右键菜单可复制或粘贴；也可使用 Ctrl+Shift+C 复制、Ctrl+Shift+V 或 Shift+Insert 粘贴（粘贴需确认）；Ctrl+C 仍发送中断。搜索和全部兼容性回归尚未完成；vim、tmux 与 IME 仍待持续验证。
 - SFTP 支持同连接内暂停和恢复，但不保存跨连接或跨重启的续传记录。
 - 远端监控仅支持 Linux 远端；macOS/Windows 远端、多级跳板、代理和端口转发尚未实现。
-- Windows 已通过实机运行验证；凭据库、SSH Agent、本地 chmod 在该目标不可用，系统主题探测不可用（系统主题模式回退为深色）。
+- Windows 上的凭据库、SSH Agent、本地 chmod 和系统主题探测当前不可用（系统主题模式回退为深色）。
 - 项目没有自动更新、遥测或云同步；所有设备资料与凭据均保存在本机。
 
 ## 参与开发
@@ -222,13 +222,13 @@ JianSSH [--smoke-ms 毫秒] [--screenshot 文件.bmp] [--metrics 文件]
 | mbedTLS | 3.6.4 | Apache-2.0 | [third_party/licenses/mbedTLS.txt](third_party/licenses/mbedTLS.txt) |
 | zlib | 1.3.1 | zlib | [third_party/licenses/zlib.txt](third_party/licenses/zlib.txt) |
 | SDL2 | 2.30.12 | zlib | [third_party/licenses/SDL2.txt](third_party/licenses/SDL2.txt) |
-| Dear ImGui | 1.91.9b-docking | MIT | [third_party/licenses/ImGui.txt](third_party/licenses/ImGui.txt) |
+| SOUI | 5.3.2.1 | SOUI 3+ License | [SOUI 及配套依赖许可证](third_party/licenses/soui/) |
 | libvterm | 0.3.3 | MIT | [third_party/licenses/libvterm.txt](third_party/licenses/libvterm.txt) |
 | SQLite | 3.47.2 | Public Domain | [sqlite.org/copyright.html](https://sqlite.org/copyright.html) |
 | DejaVu Sans / DejaVu Sans Mono | — | Bitstream Vera / Public Domain | [assets/fonts/DejaVu-COPYRIGHT](assets/fonts/DejaVu-COPYRIGHT) |
 | Droid Sans Fallback | — | Apache-2.0 | [assets/fonts/Droid-COPYRIGHT](assets/fonts/Droid-COPYRIGHT) |
 
-运行时加载的系统 X11/Wayland/OpenGL 库不随本项目分发。完整署名与再分发注意事项见 [NOTICE](NOTICE)。
+完整署名与再分发条款见 [NOTICE](NOTICE)。SOUI 与 SwinX 适用各自的许可证。
 
 ## 开源协议与引用
 
@@ -242,7 +242,7 @@ JianSSH 以 [MIT License](LICENSE) 发布，Copyright (c) 2026 JianSSH contribut
   author       = {{JianSSH contributors}},
   year         = {2026},
   version      = {1.0.0},
-  note         = {C++20, Zig, Dear ImGui, SDL2, libssh2, libvterm, SQLite}
+  note         = {C++20, Zig, SOUI, SDL2, libssh2, libvterm, SQLite}
 }
 ```
 

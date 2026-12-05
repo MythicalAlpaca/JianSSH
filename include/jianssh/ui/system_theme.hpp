@@ -10,7 +10,6 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -136,7 +135,6 @@ namespace system_theme_detail {
 
 struct Cache {
     std::atomic<int> state{static_cast<int>(SystemTheme::Unknown)};
-    std::atomic<std::uint64_t> revision{0};
     std::once_flag started;
 };
 
@@ -147,9 +145,7 @@ inline Cache& cache() {
 
 // The helper thread owns every slow operation; the render thread only reads.
 inline void refresh(Cache& c) {
-    const auto state = static_cast<int>(probe_system_theme());
-    const int previous = c.state.exchange(state);
-    if (previous != state) c.revision.fetch_add(1);
+    c.state.store(static_cast<int>(probe_system_theme()));
 }
 
 // Starts the helper thread exactly once; it keeps the cached answer fresh.
@@ -178,11 +174,4 @@ inline SystemTheme system_theme() {
 // Convenience view of the cached answer.
 inline bool system_prefers_dark() { return system_theme() == SystemTheme::Dark; }
 
-// Increments whenever the detected preference changes, so the host loop can
-// ask for a repaint even while the window is idle.
-inline std::uint64_t system_theme_revision() {
-    auto& c = system_theme_detail::cache();
-    system_theme_detail::ensure_started(c);
-    return c.revision.load();
-}
 } // namespace jianssh::ui

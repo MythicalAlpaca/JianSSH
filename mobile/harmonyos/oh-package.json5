@@ -1,0 +1,7 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "jianssh-harmonyos",
+  "version": "0.3.0",
+  "description": "JianSSH native HarmonyOS client",
+  "dependencies": {}
+}

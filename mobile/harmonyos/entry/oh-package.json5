@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "JianSSH HarmonyOS SOUI C++ Host",
+  "main": "",
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "libjianssh_ohos.so": "file:./src/main/cpp/types/libjianssh_ohos"
+  }
+}

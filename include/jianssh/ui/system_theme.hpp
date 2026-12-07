@@ -164,10 +164,17 @@ inline void ensure_started(Cache& c) {
 
 } // namespace system_theme_detail
 
+// Explicit override for mobile hosts (Android uiMode / HarmonyOS colorMode).
+inline void set_mobile_system_theme(SystemTheme theme) {
+    system_theme_detail::cache().state.store(static_cast<int>(theme));
+}
+
 // Cached answer for the render thread. Starts the helper thread on first use.
 inline SystemTheme system_theme() {
     auto& c = system_theme_detail::cache();
+#ifndef JIANSSH_MOBILE
     system_theme_detail::ensure_started(c);
+#endif
     return static_cast<SystemTheme>(c.state.load());
 }
 

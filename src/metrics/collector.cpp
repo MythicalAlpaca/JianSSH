@@ -1,3 +1,5 @@
+#include <cerrno>
+#include <cstdlib>
 #include "jianssh/metrics/collector.hpp"
 #include <algorithm>
 #include <cmath>
@@ -38,8 +40,15 @@ template<class T> bool field(std::istringstream& in, T& value) {
     if constexpr (std::is_same_v<T,std::string>) return bool(in >> value);
     else {
         std::string token; if(!(in>>token)) return false;
-        auto [end,ec]=std::from_chars(token.data(),token.data()+token.size(),value);
-        return ec==std::errc{} && end==token.data()+token.size();
+        if constexpr(std::is_floating_point_v<T>) {
+            char* end=nullptr; errno=0;
+            const double parsed=std::strtod(token.c_str(),&end);
+            if(errno==ERANGE || end!=token.c_str()+token.size()) return false;
+            value=static_cast<T>(parsed); return true;
+        } else {
+            auto [end,ec]=std::from_chars(token.data(),token.data()+token.size(),value);
+            return ec==std::errc{} && end==token.data()+token.size();
+        }
     }
 }
 template<class... T> bool fields(std::istringstream& in, T&... values) { return (field(in,values) && ...); }

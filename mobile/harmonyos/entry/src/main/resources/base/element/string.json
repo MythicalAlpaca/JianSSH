@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "JianSSH HarmonyOS client"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "SSH terminal and SFTP"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "JianSSH"
+    }
+  ]
+}

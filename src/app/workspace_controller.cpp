@@ -504,7 +504,7 @@ struct WorkspaceController::Impl {
    }
    for(auto it=pending_refresh.begin();it!=pending_refresh.end();){
     const auto& [id,remote,path]=*it;
-    const auto p=std::find_if(view.file_panes.begin(),view.file_panes.end(),[&](const auto& p){return p.session_id==id&&p.remote==remote;});
+    const auto p=std::find_if(view.file_panes.begin(),view.file_panes.end(),[sid=id,rem=remote](const auto& p){return p.session_id==sid&&p.remote==rem;});
     if(p!=view.file_panes.end()&&p->loading&&p->requested_path==path){++it;continue;}
     if(p!=view.file_panes.end()&&!p->loading&&p->path==path){list(id,remote,path);dirty=true;}
     it=pending_refresh.erase(it);

@@ -6,16 +6,23 @@
 
 #define NOMINMAX
 #include <souistd.h>
+#ifndef JIANSSH_MOBILE
 #include <SDL.h>
 #ifdef _WIN32
 #include <SDL_syswm.h>
 #endif
-#ifndef _WIN32
+#endif
+#if !defined(_WIN32)
+#if !defined(JIANSSH_MOBILE)
 #include <xcb/xcb.h>
 #include <sys/mman.h>
+#endif
+#include <sys/stat.h>
 #include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #endif
 
 #include <algorithm>
@@ -48,6 +55,7 @@ namespace {
 using namespace SOUI;
 using NativeText = std::basic_string<TCHAR>;
 thread_local SouiCanvas* canvas = nullptr;
+std::string& font_cache_dir_storage() { static std::string dir; return dir; }
 
 template<class T> struct Ref {
     T* ptr = nullptr;
@@ -217,12 +225,25 @@ struct SouiCanvas::Impl {
 #endif
         }
     }
-    void register_font(const unsigned char* bytes, std::size_t size) {
+    void register_font(const unsigned char* bytes, std::size_t size, const char* filename = nullptr) {
 #ifdef _WIN32
+        (void)filename;
         DWORD count = 0;
         if (auto font = AddFontMemResourceEx(const_cast<unsigned char*>(bytes), static_cast<DWORD>(size), nullptr, &count))
             embedded_fonts.push_back(font);
+#elif defined(JIANSSH_MOBILE)
+        const auto& dir = font_cache_dir_storage();
+        if (dir.empty() || !filename) return;
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const auto path = (std::filesystem::path(dir) / filename).string();
+        if (!std::filesystem::exists(path, ec) || std::filesystem::file_size(path, ec) != size) {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            if (out) out.write(reinterpret_cast<const char*>(bytes), static_cast<std::streamsize>(size));
+        }
+        AddFontResourceExA(path.c_str(), 0, nullptr);
 #else
+        (void)filename;
         // Fontconfig reopens this path lazily. Keeping the descriptor alive
         // also keeps the embedded fonts off the user's filesystem.
         const int fd = memfd_create("jianssh-font", MFD_CLOEXEC);
@@ -271,9 +292,9 @@ struct SouiCanvas::Impl {
 #endif
 #ifndef _WIN32
     void register_all_fonts() {
-        register_font(ui_sans, sizeof(ui_sans));
-        register_font(mono_font, sizeof(mono_font));
-        register_font(ui_font, sizeof(ui_font));
+        register_font(ui_sans, sizeof(ui_sans), "jianssh_ui_sans.ttf");
+        register_font(mono_font, sizeof(mono_font), "jianssh_mono.ttf");
+        register_font(ui_font, sizeof(ui_font), "jianssh_ui_cjk.ttf");
     }
 #endif
     IFontS* font(Typeface face, float size, bool cjk = false, bool bold = false) {
@@ -430,9 +451,14 @@ struct SouiCanvas::Impl {
     }
 };
 
+void SouiCanvas::set_font_cache_dir(std::string dir) {
+    font_cache_dir_storage() = std::move(dir);
+}
+
 SouiCanvas::SouiCanvas(SDL_Window* window) : impl_(std::make_unique<Impl>()) {
 #ifndef _WIN32
     (void)window;
+#ifndef JIANSSH_MOBILE
     const char* display = std::getenv("DISPLAY");
     if (!display || !*display)
         throw std::runtime_error("SOUI 需要可用的 X11 显示（Wayland 下请启用 XWayland）");
@@ -442,6 +468,7 @@ SouiCanvas::SouiCanvas(SDL_Window* window) : impl_(std::make_unique<Impl>()) {
     const bool available = connection && !xcb_connection_has_error(connection);
     if (connection) xcb_disconnect(connection);
     if (!available) throw std::runtime_error("SOUI 无法打开 X11 显示");
+#endif
     IObjRef* factory = nullptr;
     impl_->register_all_fonts();
     if (!Render_Gdi_SCreateInstance(&factory) || !factory) throw std::runtime_error("无法初始化 SOUI 渲染器");

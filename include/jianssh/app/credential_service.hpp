@@ -35,7 +35,7 @@ struct CredentialMetadata { CredentialRef ref; CredentialPolicy policy = Credent
 // Compile-time platform capability. Windows has no DPAPI vault yet; callers
 // must still be able to edit/delete hosts and connect without persistence.
 inline constexpr bool credential_vault_supported() noexcept {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(JIANSSH_MOBILE)
     return false;
 #else
     return true;

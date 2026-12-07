@@ -3,7 +3,9 @@
 #include <array>
 #include <cstdint>
 #include <cstddef>
+#include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -18,8 +20,16 @@ constexpr Color rgba(unsigned r, unsigned g, unsigned b, unsigned a) {
     return r | (g << 8) | (b << 16) | (a << 24);
 }
 
-struct Point { float x{}, y{}; };
-struct Tint { float x{}, y{}, z{}, w{}; };
+struct Point {
+    float x{}, y{};
+    constexpr Point() = default;
+    constexpr Point(float px, float py) : x(px), y(py) {}
+};
+struct Tint {
+    float x{}, y{}, z{}, w{};
+    constexpr Tint() = default;
+    constexpr Tint(float px, float py, float pz, float pw) : x(px), y(py), z(pz), w(pw) {}
+};
 struct Viewport {
     Point Pos, WorkPos, Size, WorkSize;
     Point GetCenter() const { return {WorkPos.x + WorkSize.x / 2, WorkPos.y + WorkSize.y / 2}; }
@@ -59,17 +69,35 @@ public:
     void PopClipRect();
 };
 
-// SDL owns the desktop window and input method. SOUI owns the drawing target.
+// Desktop uses SDL for windowing/IME; mobile uses native JNI/N-API input bridge.
+// SOUI owns the drawing target across all four platforms.
 class Surface {
 public:
     explicit Surface(SDL_Window* window = nullptr);
     ~Surface();
     Surface(const Surface&) = delete;
     Surface& operator=(const Surface&) = delete;
+#ifndef JIANSSH_MOBILE
     void event(const SDL_Event&);
+    bool present(SDL_Window*);
+#endif
+    // Platform-neutral input & offscreen frame presentation (used on Android/HarmonyOS).
+    void pointer_move(float x, float y);
+    void pointer_button(int button, bool down, float x, float y, bool double_click = false);
+    void pointer_scroll(float delta_y);
+    void key_input(int key, bool down, bool repeat, bool ctrl, bool shift, bool alt, bool super_key);
+    void text_input(std::string_view utf8);
+    void text_editing(std::string_view utf8);
+    void focus_changed(bool focused);
+    void end_frame();
+    const void* pixels() const;
+    int pixel_width() const;
+    int pixel_height() const;
+    bool want_text_input() const;
+    static void set_clipboard_handlers(std::function<std::string()> get_fn,
+                                       std::function<void(std::string_view)> set_fn);
     bool input_pending() const;
     void begin(int width, int height, bool keyboard_navigation);
-    bool present(SDL_Window*);
     bool screenshot(const char* path) const;
     const char* renderer_name() const;
     using Bounds = std::array<float, 4>;

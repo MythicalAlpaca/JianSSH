@@ -1,10 +1,11 @@
 #include "key_file_picker.hpp"
+#include <mutex>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commdlg.h>
 #include <vector>
-#else
+#elif !defined(JIANSSH_MOBILE)
 #include <spawn.h>
 #include <fcntl.h>
 #include <sys/wait.h>
@@ -13,7 +14,23 @@
 extern char** environ;
 #endif
 namespace jianssh::ui {
+namespace {
+std::mutex& picker_mutex() { static std::mutex m; return m; }
+std::function<KeyFilePickerResult()>& picker_handler() { static std::function<KeyFilePickerResult()> fn; return fn; }
+}
+void set_key_file_picker_handler(std::function<KeyFilePickerResult()> handler) {
+    std::lock_guard<std::mutex> lock(picker_mutex());
+    picker_handler() = std::move(handler);
+}
 KeyFilePickerResult choose_key_file() {
+    {
+        std::function<KeyFilePickerResult()> fn;
+        {
+            std::lock_guard<std::mutex> lock(picker_mutex());
+            fn = picker_handler();
+        }
+        if (fn) return fn();
+    }
 #ifdef _WIN32
     std::vector<wchar_t> path(32768, 0);
     OPENFILENAMEW ofn{}; ofn.lStructSize=sizeof(ofn); ofn.lpstrFile=path.data();
@@ -25,6 +42,8 @@ KeyFilePickerResult choose_key_file() {
     std::string result(static_cast<std::size_t>(n),'\0');
     if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,path.data(),-1,result.data(),n,nullptr,nullptr)) return {{},"文件路径无法转换为 UTF-8。"};
     result.pop_back(); return {result,{}};
+#elif defined(JIANSSH_MOBILE)
+    return {{}, "移动端文件选择器未初始化。"};
 #else
     int fds[2]; if(pipe2(fds,O_CLOEXEC)!=0) return {{},"无法创建文件选择器通信通道。"};
     posix_spawn_file_actions_t actions;

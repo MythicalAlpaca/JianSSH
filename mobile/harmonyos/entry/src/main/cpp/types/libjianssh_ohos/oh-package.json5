@@ -1,0 +1,6 @@
+{
+  "name": "libjianssh_ohos.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "JianSSH unified C++ SOUI N-API host"
+}

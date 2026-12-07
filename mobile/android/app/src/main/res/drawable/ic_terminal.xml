@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Liquid Glass rounded tile body -->
+    <path android:pathData="M14,3 L34,3 C40.075,3 45,7.925 45,14 L45,34 C45,40.075 40.075,45 34,45 L14,45 C7.925,45 3,40.075 3,34 L3,14 C3,7.925 7.925,3 14,3 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="3"
+                android:startY="3"
+                android:endX="45"
+                android:endY="45"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#48AAFF" />
+                <item android:offset="0.52" android:color="#1E96FF" />
+                <item android:offset="1.0" android:color="#0E6CE0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Convex upper liquid meniscus sheen -->
+    <path android:pathData="M14,4 L34,4 C39.523,4 44,8.477 44,14 L44,24 L4,24 L4,14 C4,8.477 8.477,4 14,4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="24"
+                android:startY="4"
+                android:endX="24"
+                android:endY="24"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#60FFFFFF" />
+                <item android:offset="1.0" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Specular glass rim -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="1.2"
+        android:strokeColor="#88FFFFFF"
+        android:pathData="M14,3.6 L34,3.6 C39.744,3.6 44.4,8.256 44.4,14 L44.4,34 C44.4,39.744 39.744,44.4 34,44.4 L14,44.4 C8.256,44.4 3.6,39.744 3.6,34 L3.6,14 C3.6,8.256 8.256,3.6 14,3.6 Z" />
+    <!-- Crisp >_ terminal prompt -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F8FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M13,18 L21,24 L13,30 M24,30 L35,30" />
+</vector>

@@ -1,0 +1,17 @@
+export const init: (dataDir: string, cacheDir: string, density: number) => boolean;
+export const resize: (widthPx: number, heightPx: number, density: number) => void;
+export const adjustScale: (factor: number) => void;
+export const logicalWidth: () => number;
+export const logicalHeight: () => number;
+export const renderFrame: (buffer: ArrayBuffer, width: number, height: number) => boolean;
+export const pointerMove: (x: number, y: number) => void;
+export const pointerButton: (button: number, down: boolean, x: number, y: number, doubleClick: boolean) => void;
+export const pointerScroll: (deltaLines: number) => void;
+export const keyInput: (key: number, down: boolean, repeat: boolean, ctrl: boolean, shift: boolean, alt: boolean, superKey: boolean) => void;
+export const textInput: (utf8: string) => void;
+export const setSystemDark: (dark: boolean) => void;
+export const setClipboard: (text: string) => void;
+export const getClipboard: () => string;
+export const wantTextInput: () => boolean;
+export const terminalActive: () => boolean;
+export const shutdown: () => void;

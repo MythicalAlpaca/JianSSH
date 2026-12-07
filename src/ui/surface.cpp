@@ -1,7 +1,10 @@
 #include "soui_canvas.hpp"
 #include "jianssh/ui/theme.hpp"
 
+#ifndef JIANSSH_MOBILE
 #include <SDL.h>
+#endif
+#include <mutex>
 
 #include <algorithm>
 #include <array>
@@ -126,10 +129,23 @@ struct EditSelection {
 };
 struct EditSnapshot { std::string text; std::size_t caret, anchor; };
 
+#ifndef JIANSSH_MOBILE
 bool text_or_button(const SDL_Event& e) {
     return e.type == SDL_KEYDOWN || e.type == SDL_KEYUP || e.type == SDL_TEXTINPUT ||
            e.type == SDL_TEXTEDITING || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP;
 }
+#endif
+struct MobileEvent {
+    enum class Kind { Move, Button, Scroll, Key, Text, Editing, Focus } kind = Kind::Move;
+    float x = 0, y = 0, scroll = 0;
+    int button = 0, key = 0;
+    bool down = false, repeat = false, double_click = false;
+    bool ctrl = false, shift = false, alt = false, super_key = false;
+    std::string text;
+};
+std::mutex& clipboard_mutex() { static std::mutex m; return m; }
+std::function<std::string()>& clipboard_getter() { static std::function<std::string()> fn; return fn; }
+std::function<void(std::string_view)>& clipboard_setter() { static std::function<void(std::string_view)> fn; return fn; }
 
 struct Frame {
     explicit Frame(SDL_Window* window) : renderer(window) {}
@@ -287,6 +303,7 @@ struct Frame {
 thread_local Frame* current_frame = nullptr;
 Frame& frame() { return *current_frame; }
 
+#ifndef JIANSSH_MOBILE
 Key translate_key(SDL_Keycode value) {
     if (value >= SDLK_a && value <= SDLK_z) return static_cast<Key>(Key_A + value - SDLK_a);
     if (value >= SDLK_F1 && value <= SDLK_F12) return static_cast<Key>(Key_F1 + value - SDLK_F1);
@@ -319,6 +336,7 @@ int translate_button(unsigned b) {
     if (b == SDL_BUTTON_MIDDLE) return MouseButton_Middle;
     return -1;
 }
+#endif
 Color tint_color(Tint tint) {
     const auto channel = [](float v) { return static_cast<unsigned>(std::lround(255 * std::clamp(v, 0.f, 1.f))); };
     return rgba(channel(tint.x), channel(tint.y), channel(tint.z), channel(tint.w));
@@ -335,15 +353,105 @@ Box make_item(Point size) {
 
 struct Surface::Impl {
     explicit Impl(SDL_Window* window) : frame(window) {}
+#ifndef JIANSSH_MOBILE
     ~Impl() { if (present_source) SDL_FreeSurface(present_source); }
-    Frame frame;
     SDL_Surface* present_source = nullptr;
     std::deque<SDL_Event> events;
     void apply(const SDL_Event&);
+#endif
+    Frame frame;
+    std::deque<MobileEvent> mobile_events;
+    void apply_mobile(const MobileEvent&);
 };
 Surface::Surface(SDL_Window* window) : impl_(std::make_unique<Impl>(window)) {}
 Surface::~Surface() { if (current_frame == &impl_->frame) current_frame = nullptr; }
 
+void Surface::set_clipboard_handlers(std::function<std::string()> get_fn,
+                                     std::function<void(std::string_view)> set_fn) {
+    std::lock_guard<std::mutex> lock(clipboard_mutex());
+    clipboard_getter() = std::move(get_fn);
+    clipboard_setter() = std::move(set_fn);
+}
+
+void Surface::pointer_move(float x, float y) {
+    if (!impl_->mobile_events.empty() && impl_->mobile_events.back().kind == MobileEvent::Kind::Move) {
+        impl_->mobile_events.back().x = x;
+        impl_->mobile_events.back().y = y;
+        return;
+    }
+    MobileEvent e; e.kind = MobileEvent::Kind::Move; e.x = x; e.y = y;
+    impl_->mobile_events.push_back(std::move(e));
+}
+void Surface::pointer_button(int button, bool down, float x, float y, bool double_click) {
+    MobileEvent e; e.kind = MobileEvent::Kind::Button;
+    e.button = button; e.down = down; e.x = x; e.y = y; e.double_click = double_click;
+    impl_->mobile_events.push_back(std::move(e));
+}
+void Surface::pointer_scroll(float delta_y) {
+    MobileEvent e; e.kind = MobileEvent::Kind::Scroll; e.scroll = delta_y;
+    impl_->mobile_events.push_back(std::move(e));
+}
+void Surface::key_input(int key, bool down, bool repeat, bool ctrl, bool shift, bool alt, bool super_key) {
+    MobileEvent e; e.kind = MobileEvent::Kind::Key;
+    e.key = key; e.down = down; e.repeat = repeat;
+    e.ctrl = ctrl; e.shift = shift; e.alt = alt; e.super_key = super_key;
+    impl_->mobile_events.push_back(std::move(e));
+}
+void Surface::text_input(std::string_view utf8) {
+    MobileEvent e; e.kind = MobileEvent::Kind::Text; e.text.assign(utf8);
+    impl_->mobile_events.push_back(std::move(e));
+}
+void Surface::text_editing(std::string_view utf8) {
+    MobileEvent e; e.kind = MobileEvent::Kind::Editing; e.text.assign(utf8);
+    impl_->mobile_events.push_back(std::move(e));
+}
+void Surface::focus_changed(bool focused) {
+    MobileEvent e; e.kind = MobileEvent::Kind::Focus; e.down = focused;
+    impl_->mobile_events.push_back(std::move(e));
+}
+void Surface::Impl::apply_mobile(const MobileEvent& e) {
+    auto& f = frame;
+    auto& io = f.input;
+    switch (e.kind) {
+        case MobileEvent::Kind::Move:
+            io.MousePos = {e.x, e.y};
+            break;
+        case MobileEvent::Kind::Button:
+            io.MousePos = {e.x, e.y};
+            if (e.button >= 0 && e.button < 3) {
+                if (e.down) {
+                    f.ignore_release[e.button] = false;
+                    f.pressed[e.button] = f.down[e.button] = true;
+                    f.press_at[e.button] = io.MousePos;
+                    f.double_clicked[e.button] = e.double_click;
+                } else {
+                    f.released[e.button] = !std::exchange(f.ignore_release[e.button], false);
+                    f.down[e.button] = false;
+                }
+            }
+            break;
+        case MobileEvent::Kind::Scroll:
+            io.MouseWheel += e.scroll;
+            break;
+        case MobileEvent::Kind::Key:
+            io.KeyCtrl = e.ctrl; io.KeyShift = e.shift; io.KeyAlt = e.alt; io.KeySuper = e.super_key;
+            if (e.down && e.key >= 0 && e.key < Key_Count) f.keys[e.key] = e.repeat ? 2 : 1;
+            break;
+        case MobileEvent::Kind::Text:
+            append_text(io, e.text);
+            f.composition.clear();
+            break;
+        case MobileEvent::Kind::Editing:
+            f.composition = e.text;
+            break;
+        case MobileEvent::Kind::Focus:
+            f.window_focused = e.down;
+            if (!e.down) { f.down = {}; f.captured = 0; f.composition.clear(); }
+            break;
+    }
+}
+
+#ifndef JIANSSH_MOBILE
 void Surface::event(const SDL_Event& e) {
     if (e.type == SDL_MOUSEMOTION && !impl_->events.empty() && impl_->events.back().type == SDL_MOUSEMOTION) {
         impl_->events.back() = e;
@@ -351,8 +459,15 @@ void Surface::event(const SDL_Event& e) {
     }
     impl_->events.push_back(e);
 }
-bool Surface::input_pending() const { return !impl_->events.empty() || impl_->frame.followup; }
+#endif
+bool Surface::input_pending() const {
+#ifndef JIANSSH_MOBILE
+    if (!impl_->events.empty()) return true;
+#endif
+    return !impl_->mobile_events.empty() || impl_->frame.followup;
+}
 
+#ifndef JIANSSH_MOBILE
 void Surface::Impl::apply(const SDL_Event& e) {
     auto& f = frame;
     auto& io = f.input;
@@ -404,12 +519,14 @@ void Surface::Impl::apply(const SDL_Event& e) {
             break;
     }
 }
+#endif
 
 void Surface::begin(int width, int height, bool keyboard_navigation) {
     auto& f = impl_->frame;
     // Paint before a second action can overwrite the first action's pointer
     // position, key modifiers or edge flags. Motion and text stay batched.
     bool action = false;
+#ifndef JIANSSH_MOBILE
     while (!impl_->events.empty()) {
         auto& e = impl_->events.front();
         const bool discrete = text_or_button(e) && e.type != SDL_TEXTINPUT && e.type != SDL_TEXTEDITING;
@@ -421,6 +538,19 @@ void Surface::begin(int width, int height, bool keyboard_navigation) {
             for (std::size_t i = 0; i < sizeof(e); ++i) bytes[i] = 0;
         }
         impl_->events.pop_front();
+    }
+#endif
+    while (!impl_->mobile_events.empty()) {
+        auto& e = impl_->mobile_events.front();
+        const bool discrete = (e.kind == MobileEvent::Kind::Button || e.kind == MobileEvent::Kind::Key);
+        if (action && discrete) break;
+        action |= discrete;
+        impl_->apply_mobile(e);
+        if (!e.text.empty()) {
+            volatile char* bytes = e.text.data();
+            for (std::size_t i = 0; i < e.text.size(); ++i) bytes[i] = 0;
+        }
+        impl_->mobile_events.pop_front();
     }
     current_frame = &f;
     f.followup = false;
@@ -464,7 +594,7 @@ void Surface::begin(int width, int height, bool keyboard_navigation) {
         std::erase_if(f.retained, [&](const auto& entry) { return f.serial - entry.second.frame > 512; });
 }
 
-bool Surface::present(SDL_Window* window) {
+void Surface::end_frame() {
     auto& f = impl_->frame;
     if (!f.tooltip.empty()) {
         f.renderer.layer(1000);
@@ -477,6 +607,16 @@ bool Surface::present(SDL_Window* window) {
         f.tooltip.clear();
     }
     f.renderer.end();
+}
+const void* Surface::pixels() const { return impl_->frame.renderer.pixels(); }
+int Surface::pixel_width() const { return impl_->frame.renderer.width(); }
+int Surface::pixel_height() const { return impl_->frame.renderer.height(); }
+bool Surface::want_text_input() const { return impl_->frame.input.WantTextInput; }
+
+#ifndef JIANSSH_MOBILE
+bool Surface::present(SDL_Window* window) {
+    auto& f = impl_->frame;
+    end_frame();
     if (f.hovered != f.previous_hovered) f.hover_since = Time::now();
     f.previous_hovered = std::exchange(f.hovered, 0);
     f.previous_scroll_target = f.scroll_target;
@@ -524,13 +664,19 @@ bool Surface::present(SDL_Window* window) {
                                : SDL_BlitSurface(source, nullptr, destination, nullptr);
     return blitted == 0 && SDL_UpdateWindowSurface(window) == 0;
 }
+#endif
 bool Surface::screenshot(const char* path) const {
+#ifdef JIANSSH_MOBILE
+    (void)path;
+    return false;
+#else
     const auto& renderer = impl_->frame.renderer;
     auto* source = SDL_CreateRGBSurfaceWithFormatFrom(const_cast<void*>(renderer.pixels()), renderer.width(), renderer.height(), 32, renderer.width() * 4, SDL_PIXELFORMAT_XRGB8888);
     if (!source) return false;
     const bool ok = SDL_SaveBMP(source, path) == 0;
     SDL_FreeSurface(source);
     return ok;
+#endif
 }
 const char* Surface::renderer_name() const { return impl_->frame.renderer.name(); }
 Surface::Bounds Surface::panel_bounds(std::string_view name) const {
@@ -852,11 +998,37 @@ bool IsMouseDoubleClicked(int b) { return frame().double_clicked.at(b); }
 bool IsKeyPressed(Key k, bool repeat) { const auto value = frame().keys[k]; return value == 1 || (repeat && value == 2); }
 const char* GetClipboardText() {
     auto& clip = frame().clipboard;
+    std::function<std::string()> getter;
+    {
+        std::lock_guard<std::mutex> lock(clipboard_mutex());
+        getter = clipboard_getter();
+    }
+    if (getter) {
+        clip = getter();
+        return clip.c_str();
+    }
+#ifndef JIANSSH_MOBILE
     if (char* text = SDL_GetClipboardText()) { clip.assign(text); SDL_free(text); }
     else clip.clear();
+#else
+    clip.clear();
+#endif
     return clip.c_str();
 }
-void SetClipboardText(const char* value) { SDL_SetClipboardText(value); }
+void SetClipboardText(const char* value) {
+    std::function<void(std::string_view)> setter;
+    {
+        std::lock_guard<std::mutex> lock(clipboard_mutex());
+        setter = clipboard_setter();
+    }
+    if (setter) {
+        setter(value ? std::string_view(value) : std::string_view{});
+        return;
+    }
+#ifndef JIANSSH_MOBILE
+    SDL_SetClipboardText(value);
+#endif
+}
 
 namespace {
 bool edit_text(const char* label, const char* hint, char* buffer, std::size_t capacity,
@@ -898,10 +1070,12 @@ bool edit_text(const char* label, const char* hint, char* buffer, std::size_t ca
     auto line_end = [&](std::size_t position) { return std::min(text.find('\n', position), text.size()); };
     if (active) {
         f.input.WantTextInput = true;
+#ifndef JIANSSH_MOBILE
         const Box clip = intersect(b, f.panel().clip);
         SDL_Rect input_rect{static_cast<int>(clip.a.x), static_cast<int>(clip.a.y),
             std::max(1, static_cast<int>(clip.b.x - clip.a.x)), std::max(1, static_cast<int>(clip.b.y - clip.a.y))};
         SDL_SetTextInputRect(&input_rect);
+#endif
         edit.caret = std::min(edit.caret, text.size()); edit.anchor = std::min(edit.anchor, text.size());
         const bool command = f.input.KeyCtrl || f.input.KeySuper;
         auto move = [&](std::size_t cursor) {
@@ -977,9 +1151,10 @@ bool edit_text(const char* label, const char* hint, char* buffer, std::size_t ca
             if (IsKeyPressed(Key_X, false)) replace({});
         }
         if (command && IsKeyPressed(Key_V, false)) {
-            char* clipboard = SDL_GetClipboardText();
-            if (clipboard) {
-                std::string_view value(clipboard);
+            const char* raw_clip = GetClipboardText();
+            if (raw_clip && *raw_clip) {
+                std::string clipboard_copy(raw_clip);
+                std::string_view value(clipboard_copy);
                 for (std::size_t pos = 0; pos < value.size();) {
                     const auto end = next_utf8(value, pos);
                     const unsigned char c = value[pos];
@@ -989,8 +1164,14 @@ bool edit_text(const char* label, const char* hint, char* buffer, std::size_t ca
                     }
                     pos = end;
                 }
-                if (private_input) { volatile char* p = clipboard; for (std::size_t i = 0; i < value.size(); ++i) p[i] = 0; }
-                SDL_free(clipboard);
+                if (private_input) {
+                    volatile char* p = clipboard_copy.data();
+                    for (std::size_t i = 0; i < clipboard_copy.size(); ++i) p[i] = 0;
+                    auto& clip_buf = frame().clipboard;
+                    volatile char* q = clip_buf.data();
+                    for (std::size_t i = 0; i < clip_buf.size(); ++i) q[i] = 0;
+                    clip_buf.clear();
+                }
             }
         }
         if (IsKeyPressed(Key_LeftArrow)) move(!f.input.KeyShift && edit.anchor != edit.caret ? std::min(edit.anchor, edit.caret) : prev_utf8(text, edit.caret));

@@ -66,6 +66,8 @@
 | --- | --- | --- | --- |
 | Linux x86_64 | ✅ | X11 桌面冒烟验证 | 要求 glibc ≥ 2.35；SOUI GDI/Cairo，Wayland 下需要 XWayland |
 | Windows x86_64 | ✅ | Wine 桌面冒烟验证 | SOUI Direct2D/DirectWrite；GUI 子系统，单 EXE；凭据库、SSH Agent、chmod 和系统主题探测不可用或受限 |
+| Android arm64-v8a | ✅ | Debug APK 构建验证 | 复用共享 C++20 核心 + SOUI (`swinx/mobile` Cairo) + `libssh2` + `libvterm` + `SQLite`；Java 薄壳提供触控/捏合/IME/SAF 私钥选择；要求 Android 9 (API 28)+ |
+| HarmonyOS 5.0+ arm64-v8a | ✅ | Unsigned HAP 构建验证 | 复用同一份 C++20 核心 + SOUI (`swinx/mobile` Cairo) + `libssh2` + `libvterm` + `SQLite`；ArkTS 薄壳提供 Canvas 呈现/触控/虚拟快捷栏；未签名未真机验证 |
 
 Windows 目标使用依赖根下预编译好的静态归档，不会自动下载依赖；缺少归档时构建会明确报错。除 UCRT/系统 DLL 外不额外依赖 `SDL2.dll`。
 

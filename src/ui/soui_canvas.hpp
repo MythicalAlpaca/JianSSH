@@ -10,7 +10,7 @@ public:
     static void set_font_cache_dir(std::string dir);
     explicit SouiCanvas(SDL_Window* window);
     ~SouiCanvas();
-    void begin(int width, int height);
+    void begin(int width, int height, float scale = 1.0f);
     void end();
     const void* pixels() const;
     bool presents_directly() const;

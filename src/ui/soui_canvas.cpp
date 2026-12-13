@@ -99,13 +99,14 @@ std::uint32_t bitmap_color(Color value) {
     return (alpha << 24) | (scaled(value) << 16) | (scaled(value >> 8) << 8) | scaled(value >> 16);
 }
 
-LONG pixel(float value) { return static_cast<LONG>(std::lround(value)); }
-RECT rect(Point a, Point b) { return {pixel(a.x), pixel(a.y), pixel(b.x), pixel(b.y)}; }
-POINT point(Point p) { return {pixel(p.x), pixel(p.y)}; }
-
 // Construct the path once for rounded fills, gradients and strokes. The flags
 // specify the corners used by the folder and glass icons.
-void rounded_path(IPathS* path, Point a, Point b, float radius, int corners) {
+void rounded_path(IPathS* path, Point a, Point b, float radius, int corners, float scale = 1.f) {
+    a.x *= scale;
+    a.y *= scale;
+    b.x *= scale;
+    b.y *= scale;
+    radius *= scale;
     radius = std::clamp(radius, 0.f, std::min(b.x - a.x, b.y - a.y) * .5f);
     const float top_left = corners == Path_RoundCornersTopRight ? 0.f : radius;
     const float bottom = corners ? 0.f : radius;
@@ -149,9 +150,14 @@ struct SouiCanvas::Impl {
     std::vector<int> embedded_fonts;
 #endif
     int width = 0, height = 0, layer = 0;
+    float scale = 1.f;
+    float backdrop_scale = 1.f;
     Color backdrop = 0;
     Point backdrop_size{};
     Ref<IRenderTarget> backdrop_target;
+    LONG pixel(float value) const { return static_cast<LONG>(std::lround(value * scale)); }
+    RECT rect(Point a, Point b) const { return {pixel(a.x), pixel(a.y), pixel(b.x), pixel(b.y)}; }
+    POINT point(Point p) const { return {pixel(p.x), pixel(p.y)}; }
     struct Light {
         Color color;
         int angle, aspect;
@@ -298,9 +304,10 @@ struct SouiCanvas::Impl {
     }
 #endif
     IFontS* font(Typeface face, float size, bool cjk = false, bool bold = false) {
-        const int height = std::max(1, static_cast<int>(std::lround(size * .93f)));
+        const int height = std::max(1, static_cast<int>(std::lround(size * scale * .93f)));
         auto key = std::tuple{face, height, cjk, bold};
         if (auto at = fonts.find(key); at != fonts.end()) return at->second->ptr;
+        if (fonts.size() >= 128) fonts.clear();
 #ifdef _WIN32
         const int font_index = cjk ? 2 : face == Typeface::Mono ? 1 : 0;
         if (!fonts_registered[font_index]) {
@@ -354,7 +361,7 @@ struct SouiCanvas::Impl {
             drawing_target->MeasureText(run, length, &bounds);
             width += bounds.cx;
         });
-        return width;
+        return width / scale;
     }
     const char* fit_prefix(Typeface face, float size, std::string_view line, float limit) {
         const char* const start = line.data();
@@ -370,7 +377,7 @@ struct SouiCanvas::Impl {
         return lo;
     }
     IPenS* pen(Color color, float thickness) {
-        const auto width = std::max(1, static_cast<int>(std::lround(thickness)));
+        const auto width = std::max(1, static_cast<int>(std::lround(thickness * scale)));
         const auto key = std::pair{color, width};
         if (const auto found = pens.find(key); found != pens.end()) return found->second->ptr;
         if (pens.size() == 256) pens.clear();
@@ -501,9 +508,10 @@ SouiCanvas::SouiCanvas(SDL_Window* window) : impl_(std::make_unique<Impl>()) {
 SouiCanvas::~SouiCanvas() { if (canvas == this) canvas = nullptr; }
 SouiCanvas& SouiCanvas::current() { return *canvas; }
 
-void SouiCanvas::begin(int width, int height) {
+void SouiCanvas::begin(int width, int height, float scale) {
     canvas = this;
     auto& impl = *impl_;
+    impl.scale = std::max(0.25f, scale);
 #ifdef _WIN32
     impl.prepare_frame_renderer(width, height);
 #endif
@@ -609,8 +617,8 @@ void SouiCanvas::layer(int depth) { impl_->layer = depth; }
 
 bool Canvas::BeginBackdrop(Point size, Color key) {
     auto& impl = *SouiCanvas::current().impl_;
-    const RECT bounds{0, 0, pixel(size.x), pixel(size.y)};
-    const bool same_size = size.x == impl.backdrop_size.x && size.y == impl.backdrop_size.y;
+    const RECT bounds{0, 0, impl.pixel(size.x), impl.pixel(size.y)};
+    const bool same_size = size.x == impl.backdrop_size.x && size.y == impl.backdrop_size.y && impl.scale == impl.backdrop_scale;
 #ifdef _WIN32
     if (impl.direct2d && impl.backdrop_target.ptr && (!same_size ||
             !Render_D2D_IsBackdropCompatible(impl.target.ptr, impl.backdrop_target.ptr))) {
@@ -647,10 +655,11 @@ void Canvas::EndBackdrop(Point size, Color key) {
     if (impl.drawing_target == impl.target.ptr) return;
     impl.drawing_target->EndDraw();
     impl.drawing_target = impl.target.ptr;
-    const RECT bounds{0, 0, pixel(size.x), pixel(size.y)};
+    const RECT bounds{0, 0, impl.pixel(size.x), impl.pixel(size.y)};
     if (SUCCEEDED(impl.target->BitBlt(&bounds, impl.backdrop_target.ptr, 0, 0, SRCCOPY))) {
         impl.backdrop = key;
         impl.backdrop_size = size;
+        impl.backdrop_scale = impl.scale;
     } else impl.backdrop_target.reset();
 }
 
@@ -660,8 +669,8 @@ void Canvas::AddRectFilled(Point a, Point b, Color color, float radius, int corn
     impl.draw([&impl, a, b, color, radius, corners] {
 #ifdef _WIN32
         if (!corners && impl.direct2d) {
-            const float rounding = std::clamp(radius, 0.f, std::min(b.x - a.x, b.y - a.y) * .5f);
-            Render_D2D_DrawRoundedSurface(impl.drawing_target, a.x, a.y, b.x, b.y, rounding, color, 0.f);
+            const float rounding = std::clamp(radius, 0.f, std::min(b.x - a.x, b.y - a.y) * .5f) * impl.scale;
+            Render_D2D_DrawRoundedSurface(impl.drawing_target, a.x * impl.scale, a.y * impl.scale, b.x * impl.scale, b.y * impl.scale, rounding, color, 0.f);
             return;
         }
 #endif
@@ -669,17 +678,17 @@ void Canvas::AddRectFilled(Point a, Point b, Color color, float radius, int corn
             Ref<IPathS> path;
             Ref<IBrushS> brush;
             impl.factory->CreatePath(&path.ptr);
-            rounded_path(path.ptr, a, b, radius, corners);
+            rounded_path(path.ptr, a, b, radius, corners, impl.scale);
             impl.drawing_target->CreateSolidColorBrush(color, &brush.ptr);
             impl.drawing_target->SelectObject(brush.ptr, nullptr);
             impl.drawing_target->FillPath(path.ptr);
             impl.drawing_target->SelectDefaultObject(OT_BRUSH, nullptr);
             return;
         }
-        const auto bounds = rect(a, b);
+        const auto bounds = impl.rect(a, b);
         if (radius < 1) impl.drawing_target->FillSolidRect(&bounds, color);
         else {
-            const auto rounding = pixel(std::min(radius, std::min(b.x - a.x, b.y - a.y) * .5f));
+            const auto rounding = impl.pixel(std::min(radius, std::min(b.x - a.x, b.y - a.y) * .5f));
             impl.drawing_target->FillSolidRoundRect(&bounds, {rounding, rounding}, color);
         }
     });
@@ -690,21 +699,21 @@ void Canvas::AddRect(Point a, Point b, Color color, float radius, int corners, f
     impl.draw([&impl, a, b, color, radius, corners, thickness] {
 #ifdef _WIN32
         if (!corners && impl.direct2d) {
-            const float rounding = std::clamp(radius, 0.f, std::min(b.x - a.x, b.y - a.y) * .5f);
-            Render_D2D_DrawRoundedSurface(impl.drawing_target, a.x, a.y, b.x, b.y, rounding, color, thickness);
+            const float rounding = std::clamp(radius, 0.f, std::min(b.x - a.x, b.y - a.y) * .5f) * impl.scale;
+            Render_D2D_DrawRoundedSurface(impl.drawing_target, a.x * impl.scale, a.y * impl.scale, b.x * impl.scale, b.y * impl.scale, rounding, color, thickness * impl.scale);
             return;
         }
 #endif
         impl.drawing_target->SelectObject(impl.pen(color, thickness), nullptr);
-        const auto bounds = rect(a, b);
+        const auto bounds = impl.rect(a, b);
         if (radius < 1) impl.drawing_target->DrawRectangle(&bounds);
         else if (!corners && !impl.uses_vector_paths()) {
-            const auto rounding = pixel(std::min(radius, std::min(b.x - a.x, b.y - a.y) * .5f));
+            const auto rounding = impl.pixel(std::min(radius, std::min(b.x - a.x, b.y - a.y) * .5f));
             impl.drawing_target->DrawRoundRect(&bounds, {rounding, rounding});
         } else {
             Ref<IPathS> path;
             impl.factory->CreatePath(&path.ptr);
-            rounded_path(path.ptr, a, b, radius, corners);
+            rounded_path(path.ptr, a, b, radius, corners, impl.scale);
             impl.drawing_target->DrawPath(path.ptr, nullptr);
         }
         impl.drawing_target->SelectDefaultObject(OT_PEN, nullptr);
@@ -727,13 +736,13 @@ void Canvas::AddLine(Point a, Point b, Color color, float thickness) {
 void Canvas::AddCircleFilled(Point p, float radius, Color color, int) {
     if (!(color >> 24) || radius <= 0) return;
     auto& impl = *SouiCanvas::current().impl_;
-    const RECT bounds = rect({p.x - radius, p.y - radius}, {p.x + radius, p.y + radius});
+    const RECT bounds = impl.rect({p.x - radius, p.y - radius}, {p.x + radius, p.y + radius});
     impl.draw([&impl, bounds, color] { impl.drawing_target->FillSolidEllipse(&bounds, color); });
 }
 void Canvas::AddCircle(Point p, float radius, Color color, int, float thickness) {
     if (!(color >> 24) || radius <= 0) return;
     auto& impl = *SouiCanvas::current().impl_;
-    const RECT bounds = rect({p.x - radius, p.y - radius}, {p.x + radius, p.y + radius});
+    const RECT bounds = impl.rect({p.x - radius, p.y - radius}, {p.x + radius, p.y + radius});
     impl.draw([&impl, bounds, color, thickness] {
         impl.drawing_target->SelectObject(impl.pen(color, thickness), nullptr);
         impl.drawing_target->DrawEllipse(&bounds);
@@ -752,7 +761,7 @@ void Canvas::AddConvexPolyFilled(const Point* points, int count, Color color) {
     if (!(color >> 24) || count < 3) return;
     auto& impl = *SouiCanvas::current().impl_;
     std::vector<POINT> vertices(count);
-    std::transform(points, points + count, vertices.begin(), point);
+    std::transform(points, points + count, vertices.begin(), [&impl](Point p) { return impl.point(p); });
     impl.draw([&impl, vertices = std::move(vertices), color]() mutable {
         Ref<IBrushS> brush;
         impl.drawing_target->CreateSolidColorBrush(color, &brush.ptr);
@@ -782,7 +791,7 @@ void Canvas::AddPolyline(const Point* points, int count, Color color, int flags,
     }
 #endif
     std::vector<POINT> vertices(count);
-    std::transform(points, points + count, vertices.begin(), point);
+    std::transform(points, points + count, vertices.begin(), [&impl](Point p) { return impl.point(p); });
     if (flags & Path_Closed) vertices.push_back(vertices.front());
     impl.draw([&impl, vertices = std::move(vertices), color, thickness]() mutable {
         impl.drawing_target->SelectObject(impl.pen(color, thickness), nullptr);
@@ -807,20 +816,20 @@ void Canvas::Gradient(Point a, Point b, Color start, Color end, float radius, in
     if (!((start | end) >> 24) || b.x <= a.x || b.y <= a.y) return;
     auto& impl = *SouiCanvas::current().impl_;
     impl.draw([&impl, a, b, start, end, radius, corners, diagonal] {
-        const RECT bounds = rect(a, b);
+        const RECT bounds = impl.rect(a, b);
 #ifdef _WIN32
         // Both Win32 renderers can composite premultiplied bitmap stops.
         // This also preserves transparency on drivers that ignore stop alpha.
         const bool across = diagonal && bounds.right - bounds.left > 2 * (bounds.bottom - bounds.top);
         const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
         if (width <= 0 || height <= 0) return;
-        const int rounding = std::clamp<int>(pixel(radius), 0, std::min(width, height) / 2);
+        const int rounding = std::clamp<int>(impl.pixel(radius), 0, std::min(width, height) / 2);
         auto* bitmap = impl.gradient(start, end, width, height, rounding, corners, across);
         if (!bitmap) return;
         const RECT source{0, 0, static_cast<LONG>(bitmap->Width()), static_cast<LONG>(bitmap->Height())};
         impl.drawing_target->DrawBitmapEx(&bounds, bitmap, &source, impl.linear_sampling, 255);
 #else
-        const LONG rounding = pixel(std::max(0.f, std::min(radius, std::min(b.x - a.x, b.y - a.y) * .5f)));
+        const LONG rounding = impl.pixel(std::max(0.f, std::min(radius, std::min(b.x - a.x, b.y - a.y) * .5f)));
         const GradientItem stops[]{{start, 0}, {end, 1}};
         GradientInfo info{};
         info.type = linear;
@@ -831,7 +840,7 @@ void Canvas::Gradient(Point a, Point b, Color start, Color end, float radius, in
         else {
             Ref<IPathS> path;
             impl.factory->CreatePath(&path.ptr);
-            rounded_path(path.ptr, a, b, radius, corners);
+            rounded_path(path.ptr, a, b, radius, corners, impl.scale);
             impl.drawing_target->PushClipPath(path.ptr, RGN_AND, TRUE);
             impl.drawing_target->DrawGradientRectEx(&bounds, {0, 0}, stops, 2, &info, 255);
             impl.drawing_target->PopClip();
@@ -848,13 +857,13 @@ void Canvas::RadialLight(Point center, float rx, float ry, float angle, Color co
         auto* bitmap = impl.light(color, rx, ry, angle, dx, dy);
         if (!bitmap) return;
         const RECT source{0, 0, static_cast<LONG>(bitmap->Width()), static_cast<LONG>(bitmap->Height())};
-        const auto bounds = rect({center.x - dx, center.y - dy}, {center.x + dx, center.y + dy});
+        const auto bounds = impl.rect({center.x - dx, center.y - dy}, {center.x + dx, center.y + dy});
         impl.drawing_target->DrawBitmapEx(&bounds, bitmap, &source, impl.linear_sampling, 255);
     });
 }
 void Canvas::PushClipRect(Point a, Point b, bool intersect) {
     auto& impl = *SouiCanvas::current().impl_;
-    const RECT bounds = rect(a, {std::max(a.x, b.x), std::max(a.y, b.y)});
+    const RECT bounds = impl.rect(a, {std::max(a.x, b.x), std::max(a.y, b.y)});
     impl.draw([&impl, bounds, intersect] { impl.drawing_target->PushClipRect(&bounds, intersect ? RGN_AND : RGN_COPY); });
 }
 void Canvas::PopClipRect() {
@@ -876,18 +885,19 @@ void Canvas::AddText(const Font* font, float size, Point p, Color color, const c
         if (line.empty()) return;
         impl.draw([&impl, face, size, origin, color, bold, line = native_text(line)] {
             impl.drawing_target->SetTextColor(color);
-            auto x = pixel(origin.x);
+            auto x = impl.pixel(origin.x);
+            const auto y = impl.pixel(origin.y);
             impl.text_runs(line, [&](const TCHAR* run, int length, bool fallback) {
                 impl.select(face, size, fallback, bold);
 #ifdef _WIN32
                 if (impl.direct2d) {
-                    RECT bounds{x, pixel(origin.y), x + 10000, pixel(origin.y) + 10000};
+                    RECT bounds{x, y, x + 10000, y + 10000};
                     impl.drawing_target->DrawText(run, length, &bounds, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
                 } else {
-                    impl.drawing_target->TextOut(x, pixel(origin.y), run, length);
+                    impl.drawing_target->TextOut(x, y, run, length);
                 }
 #else
-                impl.drawing_target->TextOut(x, pixel(origin.y), run, length);
+                impl.drawing_target->TextOut(x, y, run, length);
 #endif
 #ifdef _WIN32
                 if (run + length < line.data() + line.size()) {

@@ -2548,11 +2548,23 @@ struct Workspace::Impl {
             }
             widgets::SetClipboardText(text.c_str());
         };
+        std::string text_run;
         for(int r=0;r<std::min(rows,snap.rows);++r) {
             if(r>=static_cast<int>(snap.lines.size()))break;
             const auto& line=snap.lines[r];
-            for(int c=0;c<std::min(cols,static_cast<int>(line.size()));++c) {
-                const auto& cell=line[c];if(cell.width==0)continue;
+            const int line_cols=std::min(cols,static_cast<int>(line.size()));
+            int run_start=-1;
+            Color run_fg=0;
+            bool run_bold=false;
+            auto flush_run=[&] {
+                if(!text_run.empty()) {
+                    dl->AddText(font,size,Point(p.x+run_start*cw,p.y+r*ch),run_fg,text_run.c_str(),nullptr,0,nullptr,run_bold);
+                    text_run.clear();
+                    run_start=-1;
+                }
+            };
+            for(int c=0;c<line_cols;++c) {
+                const auto& cell=line[c];if(cell.width==0){flush_run();continue;}
                 const bool custom_bg=cell.style.reverse||cell.bg.kind!=app::ColorKind::Default;
                 auto fg=term_color(cell.fg,true),bg=term_color(cell.bg,false);if(cell.style.reverse)std::swap(fg,bg);
                 fg=fade_color(fg,fade);
@@ -2563,13 +2575,28 @@ struct Workspace::Impl {
                 if(selection_valid&&r*grid_cols+c<=selection_last&&r*grid_cols+c+std::max(1,cell.width)-1>=selection_first)
                     dl->AddRectFilled(q,end,rgba(100,145,210,110));
                 if(!cell.style.conceal&&!cell.text.empty()) {
-                    // Use the font's real bold glyphs. Drawing a second copy at a
-                    // fractional offset produced uneven, blurred terminal bold.
-                    dl->AddText(font,size,q,fg,cell.text.c_str(),nullptr,0,nullptr,cell.style.bold);
+                    const bool batchable=cell.width==1&&cell.text.size()==1&&
+                        static_cast<unsigned char>(cell.text[0])>=0x20&&
+                        static_cast<unsigned char>(cell.text[0])<=0x7e;
+                    if(batchable) {
+                        if(run_start>=0&&(fg!=run_fg||cell.style.bold!=run_bold||c!=run_start+static_cast<int>(text_run.size()))) {
+                            flush_run();
+                        }
+                        if(run_start<0){run_start=c;run_fg=fg;run_bold=cell.style.bold;}
+                        text_run.push_back(cell.text[0]);
+                    } else {
+                        flush_run();
+                        // Use the font's real bold glyphs. Drawing a second copy at a
+                        // fractional offset produced uneven, blurred terminal bold.
+                        dl->AddText(font,size,q,fg,cell.text.c_str(),nullptr,0,nullptr,cell.style.bold);
+                    }
                     if(cell.style.underline)dl->AddLine(Point(q.x,end.y-2),Point(end.x,end.y-2),fg);
                     if(cell.style.strike)dl->AddLine(Point(q.x,q.y+ch*.55f),Point(end.x,q.y+ch*.55f),fg);
+                } else {
+                    flush_run();
                 }
             }
+            flush_run();
         }
         const auto& cur=snap.cursor;
         if(cur.visible&&cur.row>=0&&cur.row<rows&&cur.col>=0&&cur.col<cols) {

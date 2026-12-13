@@ -2,10 +2,12 @@
 
 #include <android/bitmap.h>
 #include <android/log.h>
+#include <atomic>
 #include <jni.h>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -15,8 +17,78 @@ jmethodID g_get_clip = nullptr;
 jmethodID g_set_clip = nullptr;
 jmethodID g_pick_key = nullptr;
 
-std::mutex g_mutex;
+std::mutex g_render_mutex;
+std::mutex g_input_mutex;
 std::unique_ptr<jianssh::mobile::MobileHost> g_host;
+std::atomic<int> g_logical_w{540};
+std::atomic<int> g_logical_h{960};
+std::atomic<bool> g_want_text_input{false};
+
+struct PendingInput {
+    enum class Kind {
+        Resize, AdjustScale, PointerMove, PointerButton, PointerScroll,
+        KeyInput, TextInput, FocusChanged, SystemDark
+    } kind;
+    int i1 = 0, i2 = 0;
+    float f1 = 0.f, f2 = 0.f;
+    bool b1 = false, b2 = false, b3 = false, b4 = false, b5 = false, b6 = false;
+    std::string text;
+};
+std::vector<PendingInput> g_pending_inputs;
+
+void enqueue_input(PendingInput item) {
+    std::lock_guard<std::mutex> lock(g_input_mutex);
+    if (item.kind == PendingInput::Kind::PointerMove && !g_pending_inputs.empty()
+        && g_pending_inputs.back().kind == PendingInput::Kind::PointerMove) {
+        g_pending_inputs.back() = std::move(item);
+        return;
+    }
+    g_pending_inputs.push_back(std::move(item));
+}
+
+void drain_inputs_locked() {
+    std::vector<PendingInput> batch;
+    {
+        std::lock_guard<std::mutex> lock(g_input_mutex);
+        batch.swap(g_pending_inputs);
+    }
+    if (!g_host) return;
+    for (const auto& ev : batch) {
+        switch (ev.kind) {
+            case PendingInput::Kind::Resize:
+                g_host->resize(ev.i1, ev.i2, ev.f1);
+                g_logical_w.store(g_host->logical_width(), std::memory_order_relaxed);
+                g_logical_h.store(g_host->logical_height(), std::memory_order_relaxed);
+                break;
+            case PendingInput::Kind::AdjustScale:
+                g_host->adjust_scale(ev.f1);
+                g_logical_w.store(g_host->logical_width(), std::memory_order_relaxed);
+                g_logical_h.store(g_host->logical_height(), std::memory_order_relaxed);
+                break;
+            case PendingInput::Kind::PointerMove:
+                g_host->pointer_move_px(ev.f1, ev.f2);
+                break;
+            case PendingInput::Kind::PointerButton:
+                g_host->pointer_button_px(ev.i1, ev.b1, ev.f1, ev.f2, ev.b2);
+                break;
+            case PendingInput::Kind::PointerScroll:
+                g_host->pointer_scroll(ev.f1);
+                break;
+            case PendingInput::Kind::KeyInput:
+                g_host->key_input(ev.i1, ev.b1, ev.b2, ev.b3, ev.b4, ev.b5, ev.b6);
+                break;
+            case PendingInput::Kind::TextInput:
+                g_host->text_input(ev.text);
+                break;
+            case PendingInput::Kind::FocusChanged:
+                g_host->focus_changed(ev.b1);
+                break;
+            case PendingInput::Kind::SystemDark:
+                g_host->set_system_dark(ev.b1);
+                break;
+        }
+    }
+}
 
 std::string jstring_to_utf8(JNIEnv* env, jstring js) {
     if (!js) return {};
@@ -85,7 +157,11 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
 
 JNIEXPORT jboolean JNICALL Java_com_jianssh_android_NativeBridge_nativeInit(
     JNIEnv* env, jobject thiz, jstring dataDir, jstring cacheDir, jfloat density) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::mutex> lock(g_render_mutex);
+    {
+        std::lock_guard<std::mutex> ilock(g_input_mutex);
+        g_pending_inputs.clear();
+    }
     if (g_bridge_obj) {
         env->DeleteGlobalRef(g_bridge_obj);
         g_bridge_obj = nullptr;
@@ -102,6 +178,8 @@ JNIEXPORT jboolean JNICALL Java_com_jianssh_android_NativeBridge_nativeInit(
             jstring_to_utf8(env, dataDir), jstring_to_utf8(env, cacheDir), static_cast<float>(density));
         g_host->set_clipboard_handlers(call_java_get_clipboard, call_java_set_clipboard);
         g_host->set_key_file_picker_handler(call_java_pick_key);
+        g_logical_w.store(g_host->logical_width(), std::memory_order_relaxed);
+        g_logical_h.store(g_host->logical_height(), std::memory_order_relaxed);
         return JNI_TRUE;
     } catch (const std::exception& e) {
         __android_log_print(ANDROID_LOG_ERROR, "JianSSH", "MobileHost init failed: %s", e.what());
@@ -112,24 +190,26 @@ JNIEXPORT jboolean JNICALL Java_com_jianssh_android_NativeBridge_nativeInit(
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativeResize(
     JNIEnv*, jobject, jint w, jint h, jfloat density) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_host) g_host->resize(w, h, density);
+    PendingInput ev{};
+    ev.kind = PendingInput::Kind::Resize;
+    ev.i1 = w; ev.i2 = h; ev.f1 = density;
+    enqueue_input(std::move(ev));
 }
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativeAdjustScale(
     JNIEnv*, jobject, jfloat factor) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_host) g_host->adjust_scale(factor);
+    PendingInput ev{};
+    ev.kind = PendingInput::Kind::AdjustScale;
+    ev.f1 = factor;
+    enqueue_input(std::move(ev));
 }
 
 JNIEXPORT jint JNICALL Java_com_jianssh_android_NativeBridge_nativeLogicalWidth(JNIEnv*, jobject) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    return g_host ? g_host->logical_width() : 540;
+    return g_logical_w.load(std::memory_order_relaxed);
 }
 
 JNIEXPORT jint JNICALL Java_com_jianssh_android_NativeBridge_nativeLogicalHeight(JNIEnv*, jobject) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    return g_host ? g_host->logical_height() : 960;
+    return g_logical_h.load(std::memory_order_relaxed);
 }
 
 JNIEXPORT jboolean JNICALL Java_com_jianssh_android_NativeBridge_nativeRenderBitmap(
@@ -142,12 +222,14 @@ JNIEXPORT jboolean JNICALL Java_com_jianssh_android_NativeBridge_nativeRenderBit
     if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) return JNI_FALSE;
     bool ok = false;
     {
-        std::lock_guard<std::mutex> lock(g_mutex);
+        std::lock_guard<std::mutex> lock(g_render_mutex);
+        drain_inputs_locked();
         if (g_host) {
             ok = g_host->render_rgba(static_cast<std::uint8_t*>(pixels),
                                      static_cast<int>(info.width),
                                      static_cast<int>(info.height),
                                      static_cast<int>(info.stride));
+            g_want_text_input.store(g_host->want_text_input(), std::memory_order_relaxed);
         }
     }
     AndroidBitmap_unlockPixels(env, bitmap);
@@ -156,58 +238,77 @@ JNIEXPORT jboolean JNICALL Java_com_jianssh_android_NativeBridge_nativeRenderBit
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativePointerMove(
     JNIEnv*, jobject, jfloat x, jfloat y) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_host) g_host->pointer_move_px(x, y);
+    PendingInput ev{};
+    ev.kind = PendingInput::Kind::PointerMove;
+    ev.f1 = x; ev.f2 = y;
+    enqueue_input(std::move(ev));
 }
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativePointerButton(
     JNIEnv*, jobject, jint button, jboolean down, jfloat x, jfloat y, jboolean dbl) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_host) g_host->pointer_button_px(button, down == JNI_TRUE, x, y, dbl == JNI_TRUE);
+    PendingInput ev{};
+    ev.kind = PendingInput::Kind::PointerButton;
+    ev.i1 = button; ev.b1 = (down == JNI_TRUE); ev.f1 = x; ev.f2 = y; ev.b2 = (dbl == JNI_TRUE);
+    enqueue_input(std::move(ev));
 }
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativePointerScroll(
     JNIEnv*, jobject, jfloat dy) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_host) g_host->pointer_scroll(dy);
+    PendingInput ev{};
+    ev.kind = PendingInput::Kind::PointerScroll;
+    ev.f1 = dy;
+    enqueue_input(std::move(ev));
 }
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativeKeyInput(
     JNIEnv*, jobject, jint key, jboolean down, jboolean repeat,
     jboolean ctrl, jboolean shift, jboolean alt, jboolean superKey) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_host) {
-        g_host->key_input(key, down == JNI_TRUE, repeat == JNI_TRUE,
-                          ctrl == JNI_TRUE, shift == JNI_TRUE, alt == JNI_TRUE, superKey == JNI_TRUE);
-    }
+    PendingInput ev{};
+    ev.kind = PendingInput::Kind::KeyInput;
+    ev.i1 = key;
+    ev.b1 = (down == JNI_TRUE);
+    ev.b2 = (repeat == JNI_TRUE);
+    ev.b3 = (ctrl == JNI_TRUE);
+    ev.b4 = (shift == JNI_TRUE);
+    ev.b5 = (alt == JNI_TRUE);
+    ev.b6 = (superKey == JNI_TRUE);
+    enqueue_input(std::move(ev));
 }
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativeTextInput(
     JNIEnv* env, jobject, jstring text) {
-    std::string s = jstring_to_utf8(env, text);
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_host) g_host->text_input(s);
+    PendingInput ev{};
+    ev.kind = PendingInput::Kind::TextInput;
+    ev.text = jstring_to_utf8(env, text);
+    enqueue_input(std::move(ev));
 }
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativeFocusChanged(
     JNIEnv*, jobject, jboolean focused) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_host) g_host->focus_changed(focused == JNI_TRUE);
+    PendingInput ev{};
+    ev.kind = PendingInput::Kind::FocusChanged;
+    ev.b1 = (focused == JNI_TRUE);
+    enqueue_input(std::move(ev));
 }
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativeSetSystemDark(
     JNIEnv*, jobject, jboolean dark) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_host) g_host->set_system_dark(dark == JNI_TRUE);
+    PendingInput ev{};
+    ev.kind = PendingInput::Kind::SystemDark;
+    ev.b1 = (dark == JNI_TRUE);
+    enqueue_input(std::move(ev));
 }
 
 JNIEXPORT jboolean JNICALL Java_com_jianssh_android_NativeBridge_nativeWantTextInput(JNIEnv*, jobject) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    return (g_host && g_host->want_text_input()) ? JNI_TRUE : JNI_FALSE;
+    return g_want_text_input.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL Java_com_jianssh_android_NativeBridge_nativeShutdown(JNIEnv* env, jobject) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::mutex> lock(g_render_mutex);
+    {
+        std::lock_guard<std::mutex> ilock(g_input_mutex);
+        g_pending_inputs.clear();
+    }
     if (g_host) {
         g_host->shutdown();
         g_host.reset();

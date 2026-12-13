@@ -3,14 +3,14 @@ import display from '@ohos.display';
 import jianssh from 'libjianssh_ohos.so';
 
 // Matches jianssh::ui::widgets::Key enum values in include/jianssh/ui/surface.hpp
-const KEY_TAB = 0;
-const KEY_LEFT = 1;
-const KEY_RIGHT = 2;
-const KEY_UP = 3;
-const KEY_DOWN = 4;
-const KEY_BACKSPACE = 11;
-const KEY_ENTER = 13;
-const KEY_ESCAPE = 14;
+const KEY_ENTER = 38;
+const KEY_TAB = 40;
+const KEY_BACKSPACE = 41;
+const KEY_ESCAPE = 42;
+const KEY_UP = 43;
+const KEY_DOWN = 44;
+const KEY_LEFT = 45;
+const KEY_RIGHT = 46;
 
 @Entry
 @Component
@@ -125,10 +125,10 @@ struct Index {
           Button('Esc').fontSize(12).height(30).onClick(() => this.sendKey(KEY_ESCAPE))
           Button('Tab').fontSize(12).height(30).onClick(() => this.sendKey(KEY_TAB))
           Button('Ctrl').fontSize(12).height(30)
-            .backgroundColor(this.ctrlSticky ? '#2563EB' : '#334155')
+            .backgroundColor(this.ctrlSticky ? '#1C90FF' : '#242E42')
             .onClick(() => { this.ctrlSticky = !this.ctrlSticky; })
           Button('Alt').fontSize(12).height(30)
-            .backgroundColor(this.altSticky ? '#2563EB' : '#334155')
+            .backgroundColor(this.altSticky ? '#1C90FF' : '#242E42')
             .onClick(() => { this.altSticky = !this.altSticky; })
           Button('↑').fontSize(12).height(30).onClick(() => this.sendKey(KEY_UP))
           Button('↓').fontSize(12).height(30).onClick(() => this.sendKey(KEY_DOWN))
@@ -138,8 +138,8 @@ struct Index {
             .layoutWeight(1)
             .height(30)
             .fontSize(12)
-            .backgroundColor('#1E293B')
-            .fontColor('#FFFFFF')
+            .backgroundColor('#0C1018')
+            .fontColor('#F6F9FF')
             .onChange((v: string) => {
               if (v.length > 0) {
                 jianssh.textInput(v);
@@ -152,11 +152,11 @@ struct Index {
         }
         .width('100%')
         .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-        .backgroundColor('#0F172A')
+        .backgroundColor('#121721')
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#0B1120')
+    .backgroundColor('#0B0E14')
   }
 }

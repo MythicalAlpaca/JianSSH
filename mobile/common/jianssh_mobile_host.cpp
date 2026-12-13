@@ -14,6 +14,9 @@
 #include <cstring>
 #include <filesystem>
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
 #define JIANSSH_MOBILE_NEON 1
@@ -135,6 +138,12 @@ void MobileHost::resize(int width_px, int height_px, float density) {
     impl_->phys_h = std::max(1, height_px);
     if (density > 0.5f) impl_->density = std::clamp(density, 1.0f, 4.0f);
     impl_->recompute_logical();
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "JianSSH",
+                        "resize phys=%dx%d logical=%dx%d density=%.2f scale=%.2f",
+                        impl_->phys_w, impl_->phys_h, impl_->log_w, impl_->log_h,
+                        impl_->density, impl_->effective_scale());
+#endif
 }
 
 void MobileHost::adjust_scale(float factor) {
@@ -180,14 +189,36 @@ void MobileHost::focus_changed(bool focused) {
 
 bool MobileHost::render_rgba(std::uint8_t* dst, int dst_width, int dst_height, int dst_stride_bytes) {
     if (!dst || dst_width <= 0 || dst_height <= 0 || dst_stride_bytes < dst_width * 4) return false;
+#if defined(__ANDROID__)
+    const auto t0 = Clock::now();
+#endif
     impl_->controller.tick();
-    impl_->surface.begin(dst_width, dst_height, !impl_->workspace.terminal_input_active());
+    const bool logical_buffer = (dst_width == impl_->log_w && dst_height == impl_->log_h);
+    const float render_scale = logical_buffer
+        ? 1.0f
+        : std::min(static_cast<float>(dst_width) / static_cast<float>(std::max(1, impl_->log_w)),
+                   static_cast<float>(dst_height) / static_cast<float>(std::max(1, impl_->log_h)));
+    impl_->surface.begin(impl_->log_w, impl_->log_h, !impl_->workspace.terminal_input_active(),
+                         render_scale, dst_width, dst_height);
     impl_->workspace.draw(impl_->controller.model(), impl_->controller.callbacks(), impl_->fonts);
     impl_->surface.end_frame();
     const auto* src = static_cast<const std::uint8_t*>(impl_->surface.pixels());
     if (!src) return false;
     bgra_to_rgba(src, impl_->surface.pixel_width(), impl_->surface.pixel_height(),
                  dst, dst_width, dst_height, dst_stride_bytes);
+#if defined(__ANDROID__)
+    static int frame_count = 0;
+    static double total_ms = 0.0;
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    total_ms += ms;
+    if (++frame_count >= 120) {
+        __android_log_print(ANDROID_LOG_INFO, "JianSSH",
+                            "render avg=%.2fms buf=%dx%d scale=%.2f",
+                            total_ms / frame_count, dst_width, dst_height, render_scale);
+        frame_count = 0;
+        total_ms = 0.0;
+    }
+#endif
     return true;
 }
 

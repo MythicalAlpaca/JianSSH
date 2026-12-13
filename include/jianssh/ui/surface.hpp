@@ -97,7 +97,8 @@ public:
     static void set_clipboard_handlers(std::function<std::string()> get_fn,
                                        std::function<void(std::string_view)> set_fn);
     bool input_pending() const;
-    void begin(int width, int height, bool keyboard_navigation);
+    void begin(int width, int height, bool keyboard_navigation,
+               float render_scale = 1.0f, int pixel_width = 0, int pixel_height = 0);
     bool screenshot(const char* path) const;
     const char* renderer_name() const;
     using Bounds = std::array<float, 4>;

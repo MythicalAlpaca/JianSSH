@@ -7,10 +7,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
@@ -27,11 +33,15 @@ public final class MainActivity extends Activity implements NativeBridge.Platfor
     private static final int REQ_PICK_KEY = 4101;
 
     private NativeBridge bridge;
+    private LinearLayout rootLayout;
+    private LinearLayout shortcutBar;
     private SouiHostView hostView;
-    private boolean ctrlSticky = false;
-    private boolean altSticky = false;
+    private volatile boolean ctrlSticky = false;
+    private volatile boolean altSticky = false;
+    private boolean currentDark = true;
     private Button ctrlBtn;
     private Button altBtn;
+    private final java.util.List<Button> shortcutButtons = new java.util.ArrayList<>();
     private final AtomicReference<CountDownLatch> pickerLatch = new AtomicReference<>();
     private final AtomicReference<String> pickerResult = new AtomicReference<>("");
 
@@ -43,21 +53,51 @@ public final class MainActivity extends Activity implements NativeBridge.Platfor
         bridge = new NativeBridge(this);
         float density = getResources().getDisplayMetrics().density;
         bridge.nativeInit(getFilesDir().getAbsolutePath(), getCacheDir().getAbsolutePath(), density);
-        syncSystemTheme(getResources().getConfiguration());
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0B1120"));
+        rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
+        rootLayout.setBackgroundColor(Color.parseColor("#0B1120"));
+        rootLayout.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Insets sys = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout()
+                        | WindowInsets.Type.ime());
+                Log.i("JianSSH", "applyWindowInsets L=" + sys.left + " T=" + sys.top
+                        + " R=" + sys.right + " B=" + sys.bottom);
+                v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+                return WindowInsets.CONSUMED;
+            } else {
+                int l = insets.getSystemWindowInsetLeft();
+                int t = insets.getSystemWindowInsetTop();
+                int r = insets.getSystemWindowInsetRight();
+                int b = insets.getSystemWindowInsetBottom();
+                Log.i("JianSSH", "applyWindowInsets(legacy) L=" + l + " T=" + t + " R=" + r + " B=" + b);
+                v.setPadding(l, t, r, b);
+                return insets.consumeSystemWindowInsets();
+            }
+        });
 
         hostView = new SouiHostView(this, bridge);
-        root.addView(hostView, new LinearLayout.LayoutParams(
+        hostView.setStickyModifierConsumer(() -> {
+            int bits = (ctrlSticky ? 1 : 0) | (altSticky ? 2 : 0);
+            if (bits != 0) {
+                ctrlSticky = false;
+                altSticky = false;
+                runOnUiThread(this::updateModifierStyles);
+            }
+            return bits;
+        });
+        rootLayout.addView(hostView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
 
-        LinearLayout bar = buildShortcutBar();
-        root.addView(bar, new LinearLayout.LayoutParams(
+        shortcutBar = buildShortcutBar();
+        rootLayout.addView(shortcutBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        setContentView(root);
+        setContentView(rootLayout);
+        syncSystemTheme(getResources().getConfiguration());
+        rootLayout.requestApplyInsets();
     }
 
     private LinearLayout buildShortcutBar() {
@@ -102,12 +142,19 @@ public final class MainActivity extends Activity implements NativeBridge.Platfor
         lp.setMargins(3, 0, 3, 0);
         b.setLayoutParams(lp);
         b.setOnClickListener(v -> action.run());
+        shortcutButtons.add(b);
         return b;
     }
 
     private void updateModifierStyles() {
-        if (ctrlBtn != null) ctrlBtn.setBackgroundColor(Color.parseColor(ctrlSticky ? "#2563EB" : "#1E293B"));
-        if (altBtn != null) altBtn.setBackgroundColor(Color.parseColor(altSticky ? "#2563EB" : "#1E293B"));
+        int normalBg = Color.parseColor(currentDark ? "#242E42" : "#DCE5F2");
+        int activeBg = Color.parseColor(currentDark ? "#1C90FF" : "#0060E0");
+        int normalFg = Color.parseColor(currentDark ? "#F6F9FF" : "#0F172A");
+        for (Button b : shortcutButtons) {
+            boolean active = (b == ctrlBtn && ctrlSticky) || (b == altBtn && altSticky);
+            b.setBackgroundColor(active ? activeBg : normalBg);
+            b.setTextColor(active ? Color.WHITE : normalFg);
+        }
     }
 
     private void sendKey(int key) {
@@ -126,7 +173,33 @@ public final class MainActivity extends Activity implements NativeBridge.Platfor
 
     private void syncSystemTheme(Configuration config) {
         boolean dark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        currentDark = dark;
         bridge.nativeSetSystemDark(dark);
+        if (rootLayout != null) {
+            rootLayout.setBackgroundColor(Color.parseColor(dark ? "#0B0E14" : "#E2E8F0"));
+        }
+        if (shortcutBar != null) {
+            shortcutBar.setBackgroundColor(Color.parseColor(dark ? "#121721" : "#F5F8FC"));
+        }
+        updateModifierStyles();
+        if (getWindow().peekDecorView() == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            if (dark) {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            } else {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            }
+            decor.setSystemUiVisibility(flags);
+        }
     }
 
     @Override

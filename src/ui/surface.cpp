@@ -521,7 +521,8 @@ void Surface::Impl::apply(const SDL_Event& e) {
 }
 #endif
 
-void Surface::begin(int width, int height, bool keyboard_navigation) {
+void Surface::begin(int width, int height, bool keyboard_navigation,
+                    float render_scale, int pixel_width, int pixel_height) {
     auto& f = impl_->frame;
     // Paint before a second action can overwrite the first action's pointer
     // position, key modifiers or edge flags. Motion and text stay batched.
@@ -554,7 +555,10 @@ void Surface::begin(int width, int height, bool keyboard_navigation) {
     }
     current_frame = &f;
     f.followup = false;
-    f.renderer.begin(width, height);
+    const float scale = std::max(0.25f, render_scale);
+    const int target_w = pixel_width > 0 ? pixel_width : std::max(1, static_cast<int>(std::lround(width * scale)));
+    const int target_h = pixel_height > 0 ? pixel_height : std::max(1, static_cast<int>(std::lround(height * scale)));
+    f.renderer.begin(target_w, target_h, scale);
     ++f.serial;
     f.viewport.Size = f.viewport.WorkSize = {static_cast<float>(width), static_cast<float>(height)};
     f.keyboard = keyboard_navigation;
@@ -607,16 +611,6 @@ void Surface::end_frame() {
         f.tooltip.clear();
     }
     f.renderer.end();
-}
-const void* Surface::pixels() const { return impl_->frame.renderer.pixels(); }
-int Surface::pixel_width() const { return impl_->frame.renderer.width(); }
-int Surface::pixel_height() const { return impl_->frame.renderer.height(); }
-bool Surface::want_text_input() const { return impl_->frame.input.WantTextInput; }
-
-#ifndef JIANSSH_MOBILE
-bool Surface::present(SDL_Window* window) {
-    auto& f = impl_->frame;
-    end_frame();
     if (f.hovered != f.previous_hovered) f.hover_since = Time::now();
     f.previous_hovered = std::exchange(f.hovered, 0);
     f.previous_scroll_target = f.scroll_target;
@@ -635,6 +629,16 @@ bool Surface::present(SDL_Window* window) {
         for (std::size_t i = 0; i < text.size(); ++i) p[i] = 0;
         text.clear();
     }
+}
+const void* Surface::pixels() const { return impl_->frame.renderer.pixels(); }
+int Surface::pixel_width() const { return impl_->frame.renderer.width(); }
+int Surface::pixel_height() const { return impl_->frame.renderer.height(); }
+bool Surface::want_text_input() const { return impl_->frame.input.WantTextInput; }
+
+#ifndef JIANSSH_MOBILE
+bool Surface::present(SDL_Window* window) {
+    auto& f = impl_->frame;
+    end_frame();
     if (!window) return true;
     if (f.input.WantTextInput && !SDL_IsTextInputActive()) SDL_StartTextInput();
     if (!f.input.WantTextInput && SDL_IsTextInputActive()) SDL_StopTextInput();

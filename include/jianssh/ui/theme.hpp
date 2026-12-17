@@ -109,7 +109,15 @@ namespace jianssh::ui {
     X(glass_glow_d) \
     X(folder_back) \
     X(folder_front_top) \
-    X(folder_front_bottom)
+    X(folder_front_bottom) \
+    X(surface_elevated) \
+    X(surface_subtle) \
+    X(border_subtle) \
+    X(accent_subtle) \
+    X(accent_text) \
+    X(on_accent) \
+    X(badge_bg) \
+    X(terminal_selection)
 
 struct Theme {
 #define JIANSSH_THEME_FIELD(name) Color name = 0;
@@ -257,6 +265,14 @@ inline Theme dark_theme() {
     t.folder_back = rgba(16, 128, 242, 238);
     t.folder_front_top = rgba(126, 220, 255, 238);
     t.folder_front_bottom = rgba(28, 148, 255, 232);
+    t.surface_elevated = rgba(28, 37, 54, 232);
+    t.surface_subtle = rgba(255, 255, 255, 14);
+    t.border_subtle = rgba(148, 174, 212, 54);
+    t.accent_subtle = rgba(28, 144, 255, 42);
+    t.accent_text = rgba(104, 196, 255, 255);
+    t.on_accent = rgba(255, 255, 255, 255);
+    t.badge_bg = rgba(148, 174, 212, 34);
+    t.terminal_selection = rgba(100, 145, 210, 110);
     t.ansi = {rgba(24, 30, 44, 255),   rgba(255, 102, 108, 255), rgba(68, 232, 136, 255),
               rgba(255, 208, 96, 255), rgba(92, 178, 255, 255),  rgba(208, 142, 255, 255),
               rgba(82, 232, 245, 255), rgba(242, 246, 255, 255), rgba(130, 144, 170, 255),
@@ -365,6 +381,14 @@ inline Theme light_theme() {
     t.folder_back = rgba(14, 112, 232, 242);
     t.folder_front_top = rgba(96, 192, 255, 244);
     t.folder_front_bottom = rgba(20, 126, 248, 238);
+    t.surface_elevated = rgba(255, 255, 255, 252);
+    t.surface_subtle = rgba(15, 23, 42, 11);
+    t.border_subtle = rgba(71, 93, 128, 54);
+    t.accent_subtle = rgba(0, 96, 224, 28);
+    t.accent_text = rgba(0, 88, 212, 255);
+    t.on_accent = rgba(255, 255, 255, 255);
+    t.badge_bg = rgba(71, 93, 128, 26);
+    t.terminal_selection = rgba(0, 112, 240, 72);
     t.ansi = {rgba(15, 23, 42, 255),   rgba(198, 36, 36, 255),  rgba(16, 126, 56, 255),
               rgba(162, 94, 0, 255),   rgba(12, 86, 198, 255), rgba(124, 58, 186, 255),
               rgba(8, 116, 134, 255),  rgba(72, 84, 104, 255), rgba(100, 116, 139, 255),

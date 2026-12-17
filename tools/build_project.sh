@@ -99,7 +99,7 @@ if [[ $platform == windows ]]; then
  fi
 fi
 objects=()
-for src in src/main.cpp src/ui/workspace.cpp src/ui/surface.cpp src/ui/soui_canvas.cpp src/ui/key_file_picker.cpp src/app/workspace_controller.cpp src/app/terminal.cpp src/app/host_service.cpp src/app/local_files.cpp src/app/credential_service.cpp src/app/private_key_file.cpp src/metrics/collector.cpp src/store/database.cpp src/net/ssh_session.cpp src/net/serial_session.cpp; do
+for src in src/main.cpp src/ui/workspace.cpp src/ui/workspace_state.cpp src/ui/workspace_widgets.cpp src/ui/workspace_sidebar.cpp src/ui/workspace_home.cpp src/ui/workspace_session.cpp src/ui/workspace_terminal.cpp src/ui/workspace_files.cpp src/ui/workspace_dialogs.cpp src/ui/surface.cpp src/ui/soui_canvas.cpp src/ui/key_file_picker.cpp src/app/workspace_controller.cpp src/app/terminal.cpp src/app/host_service.cpp src/app/local_files.cpp src/app/credential_service.cpp src/app/private_key_file.cpp src/metrics/collector.cpp src/store/database.cpp src/net/ssh_session.cpp src/net/serial_session.cpp; do
  obj="$objdir/$(basename "${src%.cpp}").o"
  compile "$src" "$obj"; objects+=("$obj")
 done

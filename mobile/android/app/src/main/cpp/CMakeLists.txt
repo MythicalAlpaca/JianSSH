@@ -20,6 +20,14 @@ endif()
 
 set(JIANSSH_SHARED_SRCS
   "${JIANSSH_ROOT}/src/ui/workspace.cpp"
+  "${JIANSSH_ROOT}/src/ui/workspace_state.cpp"
+  "${JIANSSH_ROOT}/src/ui/workspace_widgets.cpp"
+  "${JIANSSH_ROOT}/src/ui/workspace_sidebar.cpp"
+  "${JIANSSH_ROOT}/src/ui/workspace_home.cpp"
+  "${JIANSSH_ROOT}/src/ui/workspace_session.cpp"
+  "${JIANSSH_ROOT}/src/ui/workspace_terminal.cpp"
+  "${JIANSSH_ROOT}/src/ui/workspace_files.cpp"
+  "${JIANSSH_ROOT}/src/ui/workspace_dialogs.cpp"
   "${JIANSSH_ROOT}/src/ui/surface.cpp"
   "${JIANSSH_ROOT}/src/ui/soui_canvas.cpp"
   "${JIANSSH_ROOT}/src/ui/key_file_picker.cpp"

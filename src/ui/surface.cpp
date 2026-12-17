@@ -955,11 +955,21 @@ bool Selectable(const char* label, bool selected, int flags, Point size) {
     const auto b = make_item(size);
     const auto id = f.item_id(label);
     const bool click = f.register_item(id, b, true, flags & SelectableFlags_Disabled);
+    const float radius = std::min(f.style.FrameRounding, std::min(10.f, size.y * 0.5f));
     if (selected || f.item.hovered)
-        f.canvas.AddRectFilled(b.a, b.b, f.color(f.item.active ? Col_HeaderActive : f.item.hovered ? Col_HeaderHovered : Col_Header), f.style.FrameRounding);
+        f.canvas.AddRectFilled(b.a, b.b, f.color(f.item.active ? Col_HeaderActive : f.item.hovered ? Col_HeaderHovered : Col_Header), radius);
     const auto text = visible_label(label);
-    if (!text.empty()) f.canvas.AddText(b.a + Point{3, std::max(0.f, (size.y - GetFontSize()) * f.style.SelectableTextAlign.y)},
-        f.color(flags & SelectableFlags_Disabled ? Col_TextDisabled : Col_Text), text.data(), text.data() + text.size());
+    if (!text.empty()) {
+        const float pad_x = 8.f;
+        const float align_y = f.style.SelectableTextAlign.y > 0.f
+            ? f.style.SelectableTextAlign.y
+            : (size.y > GetTextLineHeight() + 1.f ? 0.5f : 0.f);
+        const float text_y = b.a.y + std::max(0.f, (size.y - GetFontSize()) * align_y);
+        f.canvas.PushClipRect({b.a.x + pad_x, b.a.y}, {std::max(b.a.x + pad_x, b.b.x - pad_x), b.b.y});
+        f.canvas.AddText({b.a.x + pad_x, text_y},
+            f.color(flags & SelectableFlags_Disabled ? Col_TextDisabled : Col_Text), text.data(), text.data() + text.size());
+        f.canvas.PopClipRect();
+    }
     if ((flags & SelectableFlags_AllowDoubleClick) && IsItemClicked() && IsMouseDoubleClicked(0)) {
         f.double_activation = id;
         return true;
@@ -1269,7 +1279,7 @@ void open_popup(Id id, Point anchor, bool modal) {
     f.captured = 0;
     f.input.InputQueueCharacters.clear();
 }
-bool begin_popup(Id id, const char* label, bool modal, WindowFlags flags) {
+bool begin_popup(Id id, const char* label, bool modal, WindowFlags flags, bool draw_border = false) {
     auto& f = frame();
     const auto next = std::exchange(f.next_window, {});
     const int depth = f.depth() + 1;
@@ -1289,7 +1299,18 @@ bool begin_popup(Id id, const char* label, bool modal, WindowFlags flags) {
     popup.last = {a, a + size};
     f.renderer.layer(depth);
     if (modal) f.canvas.AddRectFilled({}, screen, f.color(Col_ModalWindowDimBg));
+    else if (draw_border) {
+        const Color sh = f.color(Col_BorderShadow);
+        f.canvas.AddRectFilled({popup.last.a.x - 1.f, popup.last.a.y + 3.f},
+                               {popup.last.b.x + 1.f, popup.last.b.y + 7.f},
+                               fade_color(sh, 0.45f), f.style.PopupRounding + 1.f);
+    }
     f.push_panel(id, label, popup.last, f.style.WindowPadding, flags, false, next.size.y <= 0, true, depth);
+    if (!modal && draw_border) {
+        f.canvas.AddRect({popup.last.a.x + 0.5f, popup.last.a.y + 0.5f},
+                         {popup.last.b.x - 0.5f, popup.last.b.y - 0.5f},
+                         f.color(Col_Border), std::max(0.f, f.style.PopupRounding - 0.5f), 0, 1.f);
+    }
     return true;
 }
 } // namespace
@@ -1319,43 +1340,85 @@ bool IsPopupOpen(const char* name, int flags) {
     const auto id = f.item_id(name);
     return std::any_of(f.popups.begin(), f.popups.end(), [&](const Popup& popup) { return popup.id == id; });
 }
-bool BeginCombo(const char* label, const char* preview) {
+namespace {
+bool begin_combo_popup(const char* label, const char* preview, float min_content_width, float exact_height) {
     auto& f = frame();
     const float width = resolved(std::exchange(f.next_width, 0.f), GetContentRegionAvail().x, GetContentRegionAvail().x * .65f);
     const auto name = std::string(label) + "##选项";
     PushStyleColor(Col_Button, f.colors[Col_FrameBg]);
     PushStyleColor(Col_ButtonHovered, f.colors[Col_FrameBgHovered]);
     PushStyleColor(Col_ButtonActive, f.colors[Col_FrameBgActive]);
-    const auto box = make_item({width, GetFrameHeight()});
+    const float box_h = GetFrameHeight();
+    const auto box = make_item({width, box_h});
     const bool click = f.register_item(f.item_id(label), box);
     f.canvas.AddRectFilled(box.a, box.b, f.color(f.item.active ? Col_ButtonActive : f.item.hovered ? Col_ButtonHovered : Col_Button), f.style.FrameRounding);
-    f.canvas.PushClipRect(box.a, {box.b.x - 22, box.b.y});
-    f.canvas.AddText(box.a + f.style.FramePadding, f.color(Col_Text), preview);
+    const float text_y = box.a.y + std::max(0.f, (box_h - GetFontSize()) * 0.5f);
+    f.canvas.PushClipRect(box.a, {std::max(box.a.x, box.b.x - 26.f), box.b.y});
+    f.canvas.AddText({box.a.x + f.style.FramePadding.x, text_y}, f.color(Col_Text), preview);
     f.canvas.PopClipRect();
     PopStyleColor(3);
     const Item anchor = f.item;
-    f.canvas.AddText({anchor.bounds.b.x - 20, anchor.bounds.a.y + f.style.FramePadding.y}, f.color(Col_Text), "⌄");
+    // Crisp centered vector chevron (consistent across Cairo and Direct2D/DirectWrite).
+    const float cx = anchor.bounds.b.x - 14.f;
+    const float cy = (anchor.bounds.a.y + anchor.bounds.b.y) * 0.5f + 0.5f;
+    const Point chevron[3] = {{cx - 4.f, cy - 2.f}, {cx, cy + 2.2f}, {cx + 4.f, cy - 2.f}};
+    f.canvas.AddPolyline(chevron, 3, f.color(f.item.hovered ? Col_Text : Col_TextDisabled), Path_None, 1.4f);
+
     const auto id = f.item_id(name);
-    if (click) open_popup(id, {anchor.bounds.a.x, anchor.bounds.b.y + 2}, false);
-    SetNextWindowSize({width, 0});
-    const bool result = begin_popup(id, label, false, WindowFlags_AlwaysAutoResize);
-    if (result) f.groups.push_back(anchor.bounds);
+    if (click) open_popup(id, {anchor.bounds.a.x, anchor.bounds.b.y + 4.f}, false);
+
+    // Compact concentric popup chrome (4px padding + 10px item radius = 14px popup radius).
+    // Aligns option text left edge (4 + 8 = 12px) cleanly with trigger text padding.
+    constexpr float kPopupPad = 4.f;
+    const float max_popup_w = std::max(80.f, f.viewport.Size.x - 16.f);
+    const float popup_w = std::clamp(std::max(width, min_content_width + kPopupPad * 2.f), 80.f, max_popup_w);
+    const float max_popup_h = std::max(60.f, f.viewport.Size.y - 24.f);
+    const float popup_h = exact_height > 0.f ? std::min(exact_height, max_popup_h) : 0.f;
+
+    PushStyleVar(StyleVar_WindowPadding, Point{kPopupPad, kPopupPad});
+    PushStyleVar(StyleVar_ItemSpacing, Point{0.f, 2.f});
+    PushStyleVar(StyleVar_PopupRounding, 14.f);
+    PushStyleVar(StyleVar_PopupBorderSize, 1.f);
+    PushStyleVar(StyleVar_SelectableTextAlign, Point{0.f, 0.5f});
+    SetNextWindowSize({popup_w, popup_h});
+    SetNextWindowSizeConstraints({popup_w, 0.f}, {max_popup_w, max_popup_h});
+    const bool result = begin_popup(id, label, false, WindowFlags_AlwaysAutoResize, true);
+    if (result) {
+        f.groups.push_back(anchor.bounds);
+    } else {
+        PopStyleVar(5);
+    }
     return result;
+}
+} // namespace
+bool BeginCombo(const char* label, const char* preview) {
+    return begin_combo_popup(label, preview, 0.f, 0.f);
 }
 void EndCombo() {
     auto& f = frame();
     const auto bounds = f.groups.back();
     f.groups.pop_back();
     EndPopup();
+    PopStyleVar(5);
     f.item.bounds = bounds;
     f.item.hovered = IsWindowHovered() && bounds.contains(f.input.MousePos);
 }
 bool Combo(const char* label, int* value, const char* labels) {
     std::vector<const char*> options;
     for (auto p = labels; *p; p += std::strlen(p) + 1) options.push_back(p);
-    if (options.empty() || !BeginCombo(label, options[std::clamp(*value, 0, static_cast<int>(options.size()) - 1)])) return false;
+    if (options.empty()) return false;
+    constexpr float kItemH = 30.f;
+    constexpr float kItemGap = 2.f;
+    constexpr float kPopupPad = 4.f;
+    float max_opt_w = 0.f;
+    for (const char* opt : options) max_opt_w = std::max(max_opt_w, CalcTextSize(opt).x + 20.f);
+    const float exact_h = static_cast<float>(options.size()) * kItemH +
+                          static_cast<float>(options.size() > 1 ? options.size() - 1 : 0) * kItemGap +
+                          kPopupPad * 2.f;
+    if (!begin_combo_popup(label, options[std::clamp(*value, 0, static_cast<int>(options.size()) - 1)], max_opt_w, exact_h))
+        return false;
     bool changed = false;
-    for (std::size_t i = 0; i < options.size(); ++i) if (Selectable(options[i], static_cast<int>(i) == *value, 0, {0, 28})) {
+    for (std::size_t i = 0; i < options.size(); ++i) if (Selectable(options[i], static_cast<int>(i) == *value, 0, {0, kItemH})) {
         changed = *value != static_cast<int>(i);
         *value = static_cast<int>(i);
         CloseCurrentPopup();

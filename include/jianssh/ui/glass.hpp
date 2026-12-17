@@ -207,6 +207,30 @@ inline void draw_glass_panel(Canvas* dl, Point a, Point b, float rounding,
                      1.05f, 0.28f * alpha_scale, 160.f);
 }
 
+// Token-driven elevated surface card (feature tiles, empty states, summary blocks).
+inline void draw_elevated_card(Canvas* dl, Point a, Point b, float rounding,
+                               const Theme& t, float alpha_scale = 1.f,
+                               bool highlighted = false) noexcept {
+    if (!dl || b.x <= a.x || b.y <= a.y || alpha_scale <= 0.01f) return;
+    dl->AddRectFilled(Point(a.x, a.y + 2.f), Point(b.x, b.y + 4.5f),
+                      fade_color(t.shadow, (t.dark ? 0.30f : 0.14f) * alpha_scale), rounding + 1.f);
+    const Color top = fade_color(
+        highlighted ? lerp_color(t.surface_elevated, t.accent_subtle, t.dark ? 0.36f : 0.42f)
+                    : lerp_color(t.surface_elevated, rgba(255, 255, 255, 255), t.dark ? 0.04f : 0.25f),
+        alpha_scale);
+    const Color bot = fade_color(
+        t.dark ? lerp_color(t.surface_elevated, t.child_bg, 0.32f)
+               : lerp_color(t.surface_elevated, t.card_bg_alt, 0.48f),
+        alpha_scale);
+    draw_gradient_rounded_rect(dl, a, b, top, bot, rounding, 0, true);
+    const Color rim_tl = fade_color(highlighted ? t.accent_text : t.glass_rim_top,
+                                    (t.dark ? (highlighted ? 0.72f : 0.52f) : (highlighted ? 0.65f : 0.92f)) * alpha_scale);
+    const Color rim_mid = fade_color(highlighted ? t.accent : t.border_subtle,
+                                     (highlighted ? 0.44f : 0.85f) * alpha_scale);
+    const Color rim_br = fade_color(t.glass_rim_bottom, (t.dark ? 0.56f : 0.72f) * alpha_scale);
+    draw_fresnel_rim(dl, a, b, rounding, rim_tl, rim_mid, rim_br, 1.0f);
+}
+
 // Recessed frosted crystal well (segmented tracks, breadcrumb bar, metrics pill).
 inline void draw_glass_well(Canvas* dl, Point a, Point b, float rounding,
                             const Theme& t, float hover = 0.f, bool focused = false) noexcept {

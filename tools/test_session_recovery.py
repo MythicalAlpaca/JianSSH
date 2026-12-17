@@ -6,7 +6,7 @@ From the project root, in bash:
   platform=linux; source tools/soui_link.sh
   ZIG_GLOBAL_CACHE_DIR="$PWD/build/zig-cache" zig c++ -target x86_64-linux-gnu.2.35 \
     -std=c++20 -pthread -Iinclude -Iinclude/vendor/linux/SDL2 tools/test_session_recovery.cpp \
-    build/obj/{workspace,surface,soui_canvas,key_file_picker,workspace_controller,terminal,host_service,local_files,credential_service,private_key_file,collector,database,ssh_session,serial_session}.o \
+    build/obj/{workspace,workspace_state,workspace_widgets,workspace_sidebar,workspace_home,workspace_session,workspace_terminal,workspace_files,workspace_dialogs,surface,soui_canvas,key_file_picker,workspace_controller,terminal,host_service,local_files,credential_service,private_key_file,collector,database,ssh_session,serial_session}.o \
     "${soui_libs[@]}" lib/linux/lib{vterm,sqlite3,ssh2,mbedtls,mbedx509,mbedcrypto,everest,p256m,z,SDL2}.a \
     build/credentials/x86_64-linux-gnu.2.35/libcredential_crypto.a -ldl -lm -o build/test_session_recovery
   python3 tools/test_session_recovery.py build/test_session_recovery
